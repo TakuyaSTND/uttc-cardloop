@@ -75,7 +75,7 @@ npx --yes --package @playwright/cli playwright-cli -s=cardloop run-code --filena
 ## 提出環境の設定
 
 - **Cloud SQL / Cloud Run** — PostgreSQLの専用DBと接続用サービスアカウントを用意します。Cloud Runのソースディレクトリは `backend` です。利用を承認されたCloud SQLをマウントし、`INSTANCE_UNIX_SOCKET=/cloudsql/PROJECT:REGION:INSTANCE`、`DB_NAME`、`DB_USER`、`DB_PASS` を設定します。接続用の `DATABASE_URL` でも起動できます。DBパスワードと運営アカウントのパスワードはSecretを使い、ローカルのデモ用パスワードは置き換えます。 [Cloud RunとCloud SQLの接続](https://docs.cloud.google.com/sql/docs/postgres/connect-run)
-- **Vercel** — 同じリポジトリのルートディレクトリを `frontend` に設定します。Cloud RunのHTTPSオリジンを `VITE_CARDLOOP_API_ORIGIN` に指定し、VercelのオリジンをCloud Run側の `FRONTEND_ORIGIN` に設定します。複数の許可オリジンはカンマ区切りです。公開可否とレビュー範囲が決まってからデプロイします。 [Vercelの環境変数](https://vercel.com/docs/environment-variables)
+- **Vercel** — 同じリポジトリのルートディレクトリを `frontend` に設定します。Cloud RunのHTTPSオリジンを `VITE_CARDLOOP_API_ORIGIN` に指定し、VercelのオリジンをCloud Run側の `FRONTEND_ORIGIN` に設定します。複数の許可オリジンはカンマ区切りです。APIのデプロイ前に画面だけを公開する場合は、ビルド時に `VITE_CARDLOOP_API_PENDING=1` を設定すると接続待ちの表示になります。APIの公開後はこの設定を解除し、Cloud Runのオリジンを指定して再デプロイします。 [Vercelの環境変数](https://vercel.com/docs/environment-variables)
 - **GitHub** — 1リポジトリ内で `frontend` と `backend` を分離しています。提出時は両パスとブランチを指定し、UTTCの指定レビュアーが閲覧できるようにします。
 
 カードの画像は本作の架空カードです。査定体験の企画は「もちもの与信」を参考にしました。

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  api, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
+  api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
   listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, fileTypes, moneyRows, tstamp,
 } from './shared';
 
@@ -20,15 +20,17 @@ export function Market() {
     <section aria-labelledby="listings-title">
       <div className="section-head">
         <h2 id="listings-title">商品を探す</h2>
-        <div className="filters">
+        {!apiPending && <div className="filters">
           <input aria-label="商品名で検索" type="search" placeholder="商品名で検索" value={query} onChange={e => setQuery(e.target.value)} />
           <select aria-label="並び順" value={sort} onChange={e => setSort(e.target.value)}>
             <option value="new">新着順</option><option value="price">価格が安い順</option>
           </select>
           <Button variant="secondary" onClick={listings.refresh} disabled={listings.pending}>更新</Button>
-        </div>
+        </div>}
       </div>
-      <Pending load={listings}>{items => {
+      {apiPending ? <div className="empty" role="status">
+        <strong>公開APIの接続待ち</strong><p>商品一覧・登録・購入は、APIのデプロイ後に利用できます。</p>
+      </div> : <Pending load={listings}>{items => {
         const visible = items.filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()));
         if (sort === 'price') visible.sort((a, b) => a.price - b.price);
         return visible.length ? <div className="cards">
@@ -40,7 +42,7 @@ export function Market() {
             </div>
           </a>)}
         </div> : <p className="empty">条件に合う出品がありません。</p>;
-      }}</Pending>
+      }}</Pending>}
     </section>
     <aside className="panel line trade-promo" aria-label="トレカ下取り">
       <div><h2>トレカの下取り</h2><p className="muted">手持ちのトレカを査定に出し、下取り残高を次の購入に使えます。</p></div>

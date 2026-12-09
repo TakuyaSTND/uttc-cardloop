@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+export const apiPending = import.meta.env.VITE_CARDLOOP_API_PENDING === '1';
 export const origin = (import.meta.env.VITE_CARDLOOP_API_ORIGIN || '').replace(/\/$/, '');
 export const yen = value => '¥' + Number(value).toLocaleString('ja-JP');
 export const jump = path => { window.location.hash = path; };
@@ -10,6 +11,7 @@ export const tradePaths = id => '?next=' + encodeURIComponent(id || '');
 export const tstamp = time => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(time));
 
 export async function api(path, { token = '', method = 'GET', data, raw = false } = {}) {
+  if (apiPending) throw new Error('公開APIの接続待ちです。');
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (data !== undefined) headers['Content-Type'] = 'application/json';

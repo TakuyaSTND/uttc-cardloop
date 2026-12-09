@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle,
+import { api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle,
   yen, jump, listingPath, dmPath, tstamp } from './shared';
 import { Market, Authentication, Sell, Listing, Checkout, Account } from './market';
 import { Estimate, TradeList } from './trades';
@@ -123,6 +123,7 @@ function App() {
   }
 
   function show() {
+    if (apiPending && page) return <PageTitle title="公開APIの接続待ち">登録・出品・購入・下取りは、APIのデプロイ後に利用できます。</PageTitle>;
     if (authLoading && isProtected) return <p role="status">ログインを確認中…</p>;
     if (authError && isProtected) return <Note error>{authError + ' ページを再読み込みしてください。'}</Note>;
     if (!user && isProtected) return <Authentication key="protected" mode="login" next={route} signIn={signIn} />;
