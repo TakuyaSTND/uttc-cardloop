@@ -1,0 +1,11 @@
+node_modules/
+.cardloop-db*/
+.playwright-cli/
+dist/
+.env
+.env.*
+!.env.example
+.vercel/
+playwright-report/
+test-results/
+*.exe

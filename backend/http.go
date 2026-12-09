@@ -1,0 +1,276 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/mail"
+	"os"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/scrypt"
+)
+
+type app struct {
+	db *sql.DB
+	ai *geminiClient
+}
+type account struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Role    string `json:"role"`
+	Balance int    `json:"balance"`
+}
+type problem struct {
+	status  int
+	message string
+}
+
+func (p problem) Error() string                 { return p.message }
+func rejected(status int, message string) error { return problem{status, message} }
+
+type endpoint func(http.ResponseWriter, *http.Request) error
+type memberEndpoint func(http.ResponseWriter, *http.Request, account) error
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", wrap(a.health))
+	mux.HandleFunc("GET /api/config", wrap(a.config))
+	mux.HandleFunc("POST /api/register", wrap(a.register))
+	mux.HandleFunc("POST /api/login", wrap(a.login))
+	mux.HandleFunc("POST /api/logout", a.member(a.logout))
+	mux.HandleFunc("GET /api/me", a.member(func(w http.ResponseWriter, r *http.Request, u account) error { return jsonResponse(w, 200, u) }))
+	mux.HandleFunc("GET /api/listings", wrap(a.listings))
+	mux.HandleFunc("GET /api/listings/{id}", wrap(a.listing))
+	mux.HandleFunc("GET /api/listings/{id}/image", wrap(a.listingImage))
+	mux.HandleFunc("POST /api/listings", a.member(a.createListing))
+	mux.HandleFunc("POST /api/listings/{id}/buy", a.member(a.buy))
+	mux.HandleFunc("GET /api/orders", a.member(a.orders))
+	mux.HandleFunc("GET /api/inbox", a.member(a.inbox))
+	mux.HandleFunc("GET /api/listings/{id}/dm/{buyer}", a.member(a.messages))
+	mux.HandleFunc("POST /api/listings/{id}/dm/{buyer}", a.member(a.sendMessage))
+	mux.HandleFunc("POST /api/description", a.member(a.description))
+	mux.HandleFunc("POST /api/estimates", a.member(a.estimate))
+	mux.HandleFunc("POST /api/trades", a.member(a.requestTrade))
+	mux.HandleFunc("GET /api/trades", a.member(a.trades))
+	mux.HandleFunc("GET /api/operations/trades", a.member(a.operations))
+	mux.HandleFunc("GET /api/trades/{id}/image", a.member(a.tradeImage))
+	mux.HandleFunc("POST /api/trades/{id}/action", a.member(a.transition))
+	mux.HandleFunc("/api/", wrap(func(w http.ResponseWriter, r *http.Request) error {
+		return rejected(404, "ページが見つかりません。")
+	}))
+	if dir := os.Getenv("CARDLOOP_FRONTEND_DIR"); dir != "" {
+		mux.Handle("GET /", http.FileServer(http.Dir(dir)))
+	}
+	origins := strings.Split(os.Getenv("FRONTEND_ORIGIN"), ",")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			origin := r.Header.Get("Origin")
+			if origin != "" && slices.Contains(origins, origin) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			}
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(204)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func wrap(handler endpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := handler(w, r); err != nil {
+			var issue problem
+			if !errors.As(err, &issue) {
+				log.Printf("%s %s: %T %v", r.Method, r.Pattern, err, err)
+				issue = problem{500, "処理中にエラーが発生しました。"}
+			}
+			_ = jsonResponse(w, issue.status, map[string]string{"error": issue.message})
+		}
+	}
+}
+
+func jsonResponse(w http.ResponseWriter, status int, value any) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(payload)
+	return nil
+}
+
+func input(w http.ResponseWriter, r *http.Request, target any) error {
+	reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, 3<<20))
+	if err := reader.Decode(target); err != nil {
+		var sizeErr *http.MaxBytesError
+		if errors.As(err, &sizeErr) {
+			return rejected(413, "画像が大きすぎます。")
+		}
+		return rejected(400, "入力を読み取れませんでした。")
+	}
+	if reader.Decode(new(any)) != io.EOF {
+		return rejected(400, "入力を読み取れませんでした。")
+	}
+	return nil
+}
+
+func field(value string, max int) string {
+	value = strings.TrimSpace(value)
+	if utf8.RuneCountInString(value) > max {
+		return string([]rune(value)[:max])
+	}
+	return value
+}
+
+func normalizedEmail(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	parsed, err := mail.ParseAddress(value)
+	_, domain, hasDomain := strings.Cut(value, "@")
+	if err != nil || parsed.Address != value || len(value) > 254 || !hasDomain || !strings.Contains(domain, ".") {
+		return ""
+	}
+	return value
+}
+
+func newToken() string {
+	value := make([]byte, 32)
+	if _, err := rand.Read(value); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(value)
+}
+func tokenHash(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
+
+func passwordRecord(password string) string {
+	salt := newToken()
+	key, err := scrypt.Key([]byte(password), []byte(salt), 32768, 8, 1, 32)
+	if err != nil {
+		panic(err)
+	}
+	return salt + ":" + hex.EncodeToString(key)
+}
+func passwordMatches(password, record string) bool {
+	salt, digest, ok := strings.Cut(record, ":")
+	if !ok {
+		return false
+	}
+	expect, err := hex.DecodeString(digest)
+	if err != nil {
+		return false
+	}
+	key, err := scrypt.Key([]byte(password), []byte(salt), 32768, 8, 1, 32)
+	return err == nil && subtle.ConstantTimeCompare(key, expect) == 1
+}
+
+func (a *app) member(handler memberEndpoint) http.HandlerFunc {
+	return wrap(func(w http.ResponseWriter, r *http.Request) error {
+		u := account{}
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || len(token) != 64 {
+			return rejected(401, "ログインしてください。")
+		}
+		err := a.db.QueryRowContext(r.Context(), `SELECT a.id,a.name,a.role,a.balance FROM sessions s
+    JOIN accounts a ON a.id=s.account_id WHERE s.hash=$1 AND s.expires_at>now()`, tokenHash(token)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance)
+		if errors.Is(err, sql.ErrNoRows) {
+			return rejected(401, "ログインしてください。")
+		}
+		if err != nil {
+			return err
+		}
+		return handler(w, r, u)
+	})
+}
+
+func (a *app) issueSession(w http.ResponseWriter, r *http.Request, u account, status int) error {
+	token := newToken()
+	if _, err := a.db.ExecContext(r.Context(), "INSERT INTO sessions(hash,account_id) VALUES($1,$2)", tokenHash(token), u.ID); err != nil {
+		return err
+	}
+	return jsonResponse(w, status, struct {
+		User  account `json:"user"`
+		Token string  `json:"token"`
+	}{u, token})
+}
+
+func (a *app) register(w http.ResponseWriter, r *http.Request) error {
+	var data struct{ Email, Name, Password string }
+	if err := input(w, r, &data); err != nil {
+		return err
+	}
+	email, name := normalizedEmail(data.Email), field(data.Name, 40)
+	if email == "" || name == "" || utf8.RuneCountInString(data.Password) < 8 || len(data.Password) > 512 {
+		return rejected(400, "表示名、メールアドレス、8文字以上のパスワードを入力してください。")
+	}
+	var u account
+	err := a.db.QueryRowContext(r.Context(), `INSERT INTO accounts(id,email,name,password) VALUES($1,$2,$3,$4)
+   ON CONFLICT (email) DO NOTHING RETURNING id,name,role,balance`, newToken(), email, name, passwordRecord(data.Password)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rejected(409, "このメールアドレスは登録済みです。")
+	}
+	if err != nil {
+		return err
+	}
+	return a.issueSession(w, r, u, 201)
+}
+
+func (a *app) login(w http.ResponseWriter, r *http.Request) error {
+	var data struct{ Email, Password string }
+	if err := input(w, r, &data); err != nil {
+		return err
+	}
+	var u account
+	var record string
+	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,role,balance,password FROM accounts WHERE email=$1", normalizedEmail(data.Email)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &record)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || len(data.Password) > 512 || !passwordMatches(data.Password, record) {
+		return rejected(401, "メールアドレスかパスワードを確認してください。")
+	}
+	return a.issueSession(w, r, u, 200)
+}
+
+func (a *app) logout(w http.ResponseWriter, r *http.Request, _ account) error {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM sessions WHERE hash=$1", tokenHash(token)); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (a *app) health(w http.ResponseWriter, r *http.Request) error {
+	if err := a.db.PingContext(r.Context()); err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, map[string]any{"ok": true, "geminiConfigured": a.ai != nil, "geminiMode": a.geminiMode()})
+}
+func (a *app) geminiMode() string {
+	if a.ai == nil {
+		return ""
+	}
+	return a.ai.mode
+}
+
+func (a *app) config(w http.ResponseWriter, r *http.Request) error {
+	return jsonResponse(w, 200, map[string]any{"catalog": catalog, "conditions": conditions, "limit": paymentLimit, "gemini": a.ai != nil, "geminiMode": a.geminiMode()})
+}

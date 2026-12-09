@@ -1,0 +1,344 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+const paymentLimit = 10000
+
+var conditions = []string{"未使用に近い", "目立った傷なし", "やや傷あり", "傷あり"}
+
+func validPrice(value int) bool { return value > 0 && value <= 1000000 }
+
+type photo struct {
+	MIME string `json:"mimeType"`
+	Data string `json:"data"`
+}
+
+func decodePhoto(value string) (photo, error) {
+	prefix, data, ok := strings.Cut(value, ",")
+	mime, hasType := strings.CutPrefix(prefix, "data:")
+	mime, hasEncoding := strings.CutSuffix(mime, ";base64")
+	if !ok || !hasType || !hasEncoding || len(data) > 1_400_000 {
+		return photo{}, rejected(400, "JPEG・PNG・WebP（約1MBまで）の写真を選んでください。")
+	}
+	bytes, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(bytes) < 12 || !slices.Contains([]string{"image/jpeg", "image/png", "image/webp"}, mime) || http.DetectContentType(bytes) != mime {
+		return photo{}, rejected(400, "画像の形式を読み取れませんでした。")
+	}
+	return photo{mime, data}, nil
+}
+
+func sendPhoto(w http.ResponseWriter, image sql.NullString) error {
+	if !image.Valid {
+		return rejected(404, "写真が見つかりません。")
+	}
+	parsed, err := decodePhoto(image.String)
+	if err != nil {
+		return err
+	}
+	data, _ := base64.StdEncoding.DecodeString(parsed.Data)
+	w.Header().Set("Content-Type", parsed.MIME)
+	_, _ = w.Write(data)
+	return nil
+}
+
+type scanner interface{ Scan(...any) error }
+type listing struct {
+	ID          string    `json:"id"`
+	SellerID    string    `json:"seller_id"`
+	Title       string    `json:"title"`
+	Condition   string    `json:"condition"`
+	Description string    `json:"description"`
+	Price       int       `json:"price"`
+	Art         string    `json:"art"`
+	HasImage    bool      `json:"has_image"`
+	Created     time.Time `json:"created_at"`
+	Seller      string    `json:"seller"`
+	Sold        bool      `json:"sold"`
+}
+
+const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL
+ FROM listings l JOIN accounts a ON a.id=l.seller_id LEFT JOIN orders o ON o.listing_id=l.id`
+
+func readListing(row scanner) (listing, error) {
+	var l listing
+	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.HasImage, &l.Created, &l.Seller, &l.Sold)
+	return l, err
+}
+func (a *app) listings(w http.ResponseWriter, r *http.Request) error {
+	rows, err := a.db.QueryContext(r.Context(), listingSelect+" ORDER BY l.created_at DESC,l.id DESC LIMIT 100")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	result := []listing{}
+	for rows.Next() {
+		l, e := readListing(rows)
+		if e != nil {
+			return e
+		}
+		result = append(result, l)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, result)
+}
+func (a *app) listing(w http.ResponseWriter, r *http.Request) error {
+	l, err := readListing(a.db.QueryRowContext(r.Context(), listingSelect+" WHERE l.id=$1", r.PathValue("id")))
+	if errors.Is(err, sql.ErrNoRows) {
+		return rejected(404, "出品が見つかりません。")
+	}
+	if err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, l)
+}
+func (a *app) listingImage(w http.ResponseWriter, r *http.Request) error {
+	var image sql.NullString
+	err := a.db.QueryRowContext(r.Context(), "SELECT image FROM listings WHERE id=$1", r.PathValue("id")).Scan(&image)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return sendPhoto(w, image)
+}
+func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) error {
+	var data struct {
+		Title, Description, Condition, Image string
+		Price                                int
+	}
+	if err := input(w, r, &data); err != nil {
+		return err
+	}
+	title, description := field(data.Title, 80), field(data.Description, 1500)
+	if title == "" || description == "" || !slices.Contains(conditions, data.Condition) || !validPrice(data.Price) {
+		return rejected(400, "商品名、状態、説明、1円以上の整数価格を入力してください。")
+	}
+	if data.Image != "" {
+		if _, err := decodePhoto(data.Image); err != nil {
+			return err
+		}
+	}
+	id := newToken()
+	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO listings(id,seller_id,title,condition,description,price,image)
+   VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''))`, id, u.ID, title, data.Condition, description, data.Price, data.Image); err != nil {
+		return err
+	}
+	return jsonResponse(w, 201, map[string]string{"id": id})
+}
+
+type order struct {
+	ListingID string    `json:"listing_id"`
+	BuyerID   string    `json:"buyer_id"`
+	Credit    int       `json:"credit"`
+	Payment   int       `json:"payment"`
+	Created   time.Time `json:"created_at"`
+	Title     string    `json:"title,omitempty"`
+}
+
+func readOrder(row scanner) (order, error) {
+	var o order
+	err := row.Scan(&o.ListingID, &o.BuyerID, &o.Credit, &o.Payment, &o.Created, &o.Title)
+	return o, err
+}
+func inTransaction[T any](ctx context.Context, db *sql.DB, work func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	value, err := work(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err = tx.Commit(); err != nil {
+		return zero, err
+	}
+	return value, nil
+}
+
+func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
+	var data struct{ Credit, Payment *int }
+	if err := input(w, r, &data); err != nil {
+		return err
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	receipt, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (order, error) {
+		var price int
+		var seller, title string
+		err := tx.QueryRowContext(ctx, "SELECT seller_id,price,title FROM listings WHERE id=$1 FOR UPDATE", id).Scan(&seller, &price, &title)
+		if errors.Is(err, sql.ErrNoRows) {
+			return order{}, rejected(404, "出品が見つかりません。")
+		}
+		if err != nil {
+			return order{}, err
+		}
+		if seller == u.ID {
+			return order{}, rejected(403, "自分の出品は購入できません。")
+		}
+		receipt, err := readOrder(tx.QueryRowContext(ctx, "SELECT listing_id,buyer_id,credit,payment,created_at,$2::text FROM orders WHERE listing_id=$1", id, title))
+		if err == nil {
+			if receipt.BuyerID != u.ID {
+				return order{}, rejected(409, "この商品は売り切れました。")
+			}
+			return receipt, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return order{}, err
+		}
+		var balance int
+		if err = tx.QueryRowContext(ctx, "SELECT balance FROM accounts WHERE id=$1 FOR UPDATE", u.ID).Scan(&balance); err != nil {
+			return order{}, err
+		}
+		credit := min(balance, price)
+		payment := price - credit
+		if payment > paymentLimit {
+			return order{}, rejected(409, "残高を充当した後の不足額が10,000円を超えています。")
+		}
+		if data.Credit == nil || data.Payment == nil || *data.Credit != credit || *data.Payment != payment {
+			return order{}, rejected(409, "購入内訳が更新されました。金額を確認してから購入してください。")
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE accounts SET balance=balance-$1 WHERE id=$2", credit, u.ID); err != nil {
+			return order{}, err
+		}
+		return readOrder(tx.QueryRowContext(ctx, `INSERT INTO orders(listing_id,buyer_id,credit,payment) VALUES($1,$2,$3,$4)
+    RETURNING listing_id,buyer_id,credit,payment,created_at,$5::text`, id, u.ID, credit, payment, title))
+	})
+	if err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, receipt)
+}
+
+func (a *app) orders(w http.ResponseWriter, r *http.Request, u account) error {
+	rows, err := a.db.QueryContext(r.Context(), `SELECT o.listing_id,o.buyer_id,o.credit,o.payment,o.created_at,l.title
+ FROM orders o JOIN listings l ON l.id=o.listing_id WHERE o.buyer_id=$1 ORDER BY o.created_at DESC`, u.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	result := []order{}
+	for rows.Next() {
+		o, e := readOrder(rows)
+		if e != nil {
+			return e
+		}
+		result = append(result, o)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, result)
+}
+
+type message struct {
+	ID       string    `json:"id"`
+	Body     string    `json:"body"`
+	SenderID string    `json:"sender_id"`
+	Name     string    `json:"name"`
+	Created  time.Time `json:"created_at"`
+}
+type conversation struct {
+	ListingID string    `json:"listing_id"`
+	BuyerID   string    `json:"buyer_id"`
+	Title     string    `json:"title"`
+	Partner   string    `json:"partner"`
+	Body      string    `json:"body"`
+	Created   time.Time `json:"created_at"`
+}
+
+func (a *app) thread(r *http.Request, u account) (string, string, error) {
+	id, buyer := r.PathValue("id"), r.PathValue("buyer")
+	var seller string
+	var buyerExists, hasMessage bool
+	err := a.db.QueryRowContext(r.Context(), `SELECT seller_id,EXISTS(SELECT 1 FROM accounts WHERE id=$2),
+  EXISTS(SELECT 1 FROM messages WHERE listing_id=$1 AND buyer_id=$2) FROM listings WHERE id=$1`, id, buyer).Scan(&seller, &buyerExists, &hasMessage)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", rejected(404, "出品が見つかりません。")
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if buyer == seller || (u.ID != buyer && u.ID != seller) {
+		return "", "", rejected(403, "このDMは表示できません。")
+	}
+	if !buyerExists || (u.ID == seller && !hasMessage) {
+		return "", "", rejected(404, "購入希望者からDMが届くと返信できます。")
+	}
+	return id, buyer, nil
+}
+func (a *app) inbox(w http.ResponseWriter, r *http.Request, u account) error {
+	rows, err := a.db.QueryContext(r.Context(), `SELECT * FROM (
+  SELECT DISTINCT ON (m.listing_id,m.buyer_id) m.listing_id,m.buyer_id,l.title,a.name,m.body,m.created_at
+  FROM messages m JOIN listings l ON l.id=m.listing_id JOIN accounts a ON a.id=CASE WHEN m.buyer_id=$1 THEN l.seller_id ELSE m.buyer_id END
+  WHERE m.buyer_id=$1 OR l.seller_id=$1 ORDER BY m.listing_id,m.buyer_id,m.created_at DESC,m.id DESC
+ ) threads ORDER BY created_at DESC`, u.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	result := []conversation{}
+	for rows.Next() {
+		var c conversation
+		if err = rows.Scan(&c.ListingID, &c.BuyerID, &c.Title, &c.Partner, &c.Body, &c.Created); err != nil {
+			return err
+		}
+		result = append(result, c)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, result)
+}
+func (a *app) messages(w http.ResponseWriter, r *http.Request, u account) error {
+	id, buyer, err := a.thread(r, u)
+	if err != nil {
+		return err
+	}
+	rows, err := a.db.QueryContext(r.Context(), `SELECT m.id,m.body,m.sender_id,a.name,m.created_at FROM messages m JOIN accounts a ON a.id=m.sender_id
+   WHERE m.listing_id=$1 AND m.buyer_id=$2 ORDER BY created_at,m.id`, id, buyer)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	result := []message{}
+	for rows.Next() {
+		var m message
+		if err = rows.Scan(&m.ID, &m.Body, &m.SenderID, &m.Name, &m.Created); err != nil {
+			return err
+		}
+		result = append(result, m)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return jsonResponse(w, 200, result)
+}
+func (a *app) sendMessage(w http.ResponseWriter, r *http.Request, u account) error {
+	id, buyer, err := a.thread(r, u)
+	if err != nil {
+		return err
+	}
+	var data struct{ Message string }
+	if err = input(w, r, &data); err != nil {
+		return err
+	}
+	body := field(data.Message, 1500)
+	if body == "" {
+		return rejected(400, "メッセージを入力してください。")
+	}
+	if _, err = a.db.ExecContext(r.Context(), "INSERT INTO messages(id,listing_id,buyer_id,sender_id,body) VALUES($1,$2,$3,$4,$5)", newToken(), id, buyer, u.ID, body); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}

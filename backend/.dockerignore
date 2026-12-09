@@ -1,0 +1,4 @@
+node_modules
+.cardloop-db
+.env*
+test

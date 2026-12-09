@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+const base = process.env.CARDLOOP_TEST_URL || 'http://127.0.0.1:8787';
+const suffix = randomUUID().slice(0, 8);
+const password = 'acceptable-demo-password';
+const image = 'data:image/webp;base64,' + (await readFile(new URL('../frontend/art/cards.webp', import.meta.url))).toString('base64');
+
+async function call(method, path, { expected = 200, token = '', data } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(base + '/api' + path, {
+    method, headers, body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const payload = response.status === 204 ? null : await response.json();
+  assert.equal(response.status, expected, method + ' ' + path + ': ' + JSON.stringify(payload));
+  return payload;
+}
+const get = (path, token, expected) => call('GET', path, { token, expected });
+const post = (path, data, token, expected) => call('POST', path, { token, data, expected });
+
+const register = role => post('/register', { email: role + '-' + suffix + '@cardloop.test', name: role, password }, '', 201);
+const balance = async token => (await get('/me', token)).balance;
+const findTrade = async (path, token, id) => (await get(path, token)).find(item => item.id === id);
+const update = (token, id, action, amount, expected) => post('/trades/' + id + '/action', { action, amount }, token, expected);
+
+async function draft(token, code, options = {}) {
+  return post('/estimates', { code, sample: true, sampleCloseup: true, ...options }, token, 201);
+}
+
+async function request(token, estimateId) {
+  return (await post('/trades', { estimateId }, token, 201)).id;
+}
+
+test('Cardloop API acceptance', async t => {
+  const seller = await register('seller');
+  const buyer = await register('buyer');
+  const outsider = await register('outsider');
+  const sellerLogin = await post('/login', { email: 'seller-' + suffix + '@cardloop.test', password });
+  const operator = await post('/login', {
+    email: process.env.DEMO_OPERATOR_EMAIL || 'operator@cardloop.test',
+    password: process.env.DEMO_OPERATOR_PASSWORD || 'cardloop-local-demo',
+  });
+  const sellerToken = sellerLogin.token;
+  const buyerToken = buyer.token;
+  const operatorToken = operator.token;
+  const outsiderToken = outsider.token;
+  assert.equal(sellerLogin.user.id, seller.user.id);
+  assert.equal(operator.user.role, 'operator');
+
+  const list = async (title, price, withPhoto = false) => (await post('/listings', {
+    title: title + ' ' + suffix, price, condition: '目立った傷なし', description: '検証用カード',
+    ...(withPhoto ? { image } : {}),
+  }, sellerToken, 201)).id;
+
+  await t.test('registration, login, fresh API session, listing photo', async () => {
+    await post('/register', { email: 'seller-' + suffix + '@cardloop.test', name: 'duplicate', password }, '', 409);
+    await post('/login', { email: 'seller-' + suffix + '@cardloop.test', password: 'wrong-password' }, '', 401);
+    const id = await list('試験出品', 3000, true);
+    const detail = await get('/listings/' + id);
+    assert.equal(detail.price, 3000);
+    assert.equal(detail.has_image, true);
+    assert.equal((await fetch(base + '/api/listings/' + id + '/image')).headers.get('content-type'), 'image/webp');
+    assert.ok((await get('/listings')).some(item => item.id === id));
+    await post('/logout', {}, seller.token, 204);
+    await get('/me', seller.token, 401);
+  });
+
+  await t.test('buyer-to-seller DM and reply, isolated from another member', async () => {
+    const id = await list('DM確認', 3200);
+    const path = '/listings/' + id + '/dm/' + buyer.user.id;
+    await post(path, { message: 'カードの角に傷はありますか？' }, buyerToken, 204);
+    assert.ok((await get('/inbox', sellerToken)).some(thread => thread.listing_id === id));
+    await get(path, outsiderToken, 403);
+    await post(path, { message: '右上に小さな白欠けがあります。' }, sellerToken, 204);
+    assert.deepEqual((await get(path, buyerToken)).map(message => message.sender_id), [buyer.user.id, seller.user.id]);
+  });
+
+  await t.test('ordinary products can be bought with zero trade-in history or balance', async () => {
+    const id = await list('帆布ポーチ', 2600);
+    assert.equal((await get('/trades', outsiderToken)).length, 0);
+    assert.equal(await balance(outsiderToken), 0);
+    const receipt = await post('/listings/' + id + '/buy', { credit: 0, payment: 2600 }, outsiderToken);
+    assert.equal(receipt.credit, 0);
+    assert.equal(receipt.payment, 2600);
+    assert.equal((await get('/listings/' + id)).sold, true);
+  });
+
+  await t.test('missing detail requests photo, no-price card requires pre-shipment operator review', async () => {
+    const initial = await draft(buyerToken, 'aurora', { sampleCloseup: false });
+    assert.equal(initial.result.route, 'more_photo');
+    assert.equal(initial.id, '');
+    assert.ok(initial.result.nextPhoto.includes('右上'));
+    assert.equal(initial.range, null);
+    await requestTradeRejected(buyerToken, initial.id);
+    const estimate = await draft(buyerToken, 'other');
+    assert.equal(estimate.result.route, 'operator_review');
+    assert.equal(estimate.range, null);
+    await requestTradeRejected(outsiderToken, estimate.id);
+    const id = await request(buyerToken, estimate.id);
+    assert.equal(await request(buyerToken, estimate.id), id);
+    assert.equal((await findTrade('/trades', buyerToken, id)).status, 'review');
+    assert.equal(await findTrade('/trades', operatorToken, id), undefined);
+    assert.equal((await findTrade('/operations/trades', operatorToken, id)).status, 'review');
+    await get('/operations/trades', buyerToken, 403);
+    await update(buyerToken, id, 'ship', undefined, 409);
+    await update(buyerToken, id, 'authorize', undefined, 403);
+    assert.equal((await update(operatorToken, id, 'authorize')).status, 'requested');
+    assert.equal((await update(buyerToken, id, 'ship')).status, 'shipped');
+    await update(buyerToken, id, 'receive', undefined, 403);
+    assert.equal((await update(operatorToken, id, 'receive')).status, 'received');
+    assert.equal((await update(operatorToken, id, 'reject')).status, 'returned');
+    assert.equal(await balance(buyerToken), 0);
+  });
+
+  await t.test('refusal after receipt returns the card without balance', async () => {
+    const estimate = await draft(buyerToken, 'aurora');
+    assert.equal(estimate.result.mode, 'demo');
+    assert.deepEqual(estimate.range, [3000, 4500]);
+    const id = await request(buyerToken, estimate.id);
+    await update(buyerToken, id, 'ship');
+    await update(operatorToken, id, 'receive');
+    await update(operatorToken, id, 'offer', 4000);
+    assert.equal((await update(buyerToken, id, 'decline')).status, 'returned');
+    assert.equal((await update(buyerToken, id, 'decline')).status, 'returned');
+    assert.equal(await balance(buyerToken), 0);
+  });
+
+  await t.test('no Agent Platform configured: real photos stay in manual review and protected', async t => {
+    if ((await get('/config')).gemini) {
+      t.skip('The offline case requires Agent Platform to be unset.');
+      return;
+    }
+    const first = await post('/estimates',{ code: 'other', photo: image }, outsiderToken, 201);
+    assert.equal(first.result.mode, 'manual');
+    assert.equal(first.result.route, 'more_photo');
+    const next = await post('/estimates',{ code: 'other', photo: image, extraPhoto: image }, outsiderToken, 201);
+    assert.equal(next.result.route, 'operator_review');
+    assert.equal(next.range, null);
+    const id = await request(outsiderToken, next.id);
+    const route = '/api/trades/' + id + '/image?view=extra';
+    const imageAccess = token => fetch(base + route, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal((await imageAccess(buyerToken)).status, 404);
+    assert.equal((await imageAccess(operatorToken)).headers.get('content-type'), 'image/webp');
+    assert.equal((await update(operatorToken, id, 'reject')).status, 'cancelled');
+  });
+
+  await t.test('double acceptance credits once and receipt plus purchase retry debit once', async () => {
+    const id = await request(buyerToken, (await draft(buyerToken, 'aurora')).id);
+    await update(buyerToken, id, 'ship');
+    await update(operatorToken, id, 'receive');
+    await update(operatorToken, id, 'offer', 4000);
+    await update(buyerToken, id, 'accept', 4500, 409);
+    assert.equal(await balance(buyerToken), 0);
+    const approvals = await Promise.all([
+      update(buyerToken, id, 'accept', 4000), update(buyerToken, id, 'accept', 4000),
+    ]);
+    assert.ok(approvals.every(item => item.status === 'completed'));
+    assert.equal(await balance(buyerToken), 4000);
+    const above = await list('上限を超える', 14001);
+    await post('/listings/' + above + '/buy', { credit: 4000, payment: 10001 }, buyerToken, 409);
+    assert.equal((await get('/listings/' + above)).sold, false);
+    assert.equal(await balance(buyerToken), 4000);
+    const id12000 = await list('12,000円のカード', 12000);
+    await post('/listings/' + id12000 + '/buy', { credit: 3999, payment: 8001 }, buyerToken, 409);
+    assert.equal(await balance(buyerToken), 4000);
+    const purchases = await Promise.all([
+      post('/listings/' + id12000 + '/buy', { credit: 4000, payment: 8000 }, buyerToken),
+      post('/listings/' + id12000 + '/buy', { credit: 4000, payment: 8000 }, buyerToken),
+    ]);
+    assert.deepEqual(purchases[0], purchases[1]);
+    assert.equal(purchases[0].payment, 8000);
+    assert.equal(await balance(buyerToken), 0);
+    await post('/listings/' + id12000 + '/buy', { credit: 0, payment: 12000 }, outsiderToken, 409);
+    assert.equal((await get('/orders', buyerToken)).length, 1);
+  });
+
+  await t.test('exact 10,000 yen shortfall with residual balance allowed; over limit rolls back', async () => {
+    const id = await request(buyerToken, (await draft(buyerToken, 'aurora')).id);
+    await update(buyerToken, id, 'ship');
+    await update(operatorToken, id, 'receive');
+    await update(operatorToken, id, 'offer', 4000);
+    await update(buyerToken, id, 'accept', 4000);
+    const over = await list('不足額10,001円', 14001);
+    await post('/listings/' + over + '/buy', { credit: 4000, payment: 10001 }, buyerToken, 409);
+    assert.equal(await balance(buyerToken), 4000);
+    assert.equal((await get('/listings/' + over)).sold, false);
+    const edge = await list('不足額10,000円', 14000);
+    assert.equal((await post('/listings/' + edge + '/buy', { credit: 4000, payment: 10000 }, buyerToken)).payment, 10000);
+    assert.equal(await balance(buyerToken), 0);
+  });
+});
+
+function requestTradeRejected(token, estimateId) {
+  return post('/trades', { estimateId }, token, 404);
+}

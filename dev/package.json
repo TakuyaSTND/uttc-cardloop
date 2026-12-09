@@ -1,0 +1,10 @@
+{
+  "name": "cardloop-local-db",
+  "private": true,
+  "type": "module",
+  "scripts": { "db": "node postgres.mjs" },
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-socket": "0.3.3"
+  }
+}

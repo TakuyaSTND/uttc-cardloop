@@ -1,0 +1,142 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+//go:embed schema.sql
+var schema string
+
+func env(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func openDB(ctx context.Context) (*sql.DB, error) {
+	connection := os.Getenv("DATABASE_URL")
+	if socket := os.Getenv("INSTANCE_UNIX_SOCKET"); connection == "" && socket != "" {
+		uri := url.URL{Scheme: "postgres", User: url.UserPassword(os.Getenv("DB_USER"), os.Getenv("DB_PASS")), Path: "/" + os.Getenv("DB_NAME")}
+		uri.RawQuery = url.Values{"host": {socket}, "sslmode": {"disable"}}.Encode()
+		connection = uri.String()
+	}
+	if connection == "" {
+		if os.Getenv("K_SERVICE") != "" {
+			return nil, errors.New("configure DATABASE_URL or INSTANCE_UNIX_SOCKET")
+		}
+		connection = "postgres://postgres:postgres@127.0.0.1:54973/postgres?sslmode=disable"
+	}
+	config, err := pgx.ParseConfig(connection)
+	if err != nil {
+		return nil, err
+	}
+	db := stdlib.OpenDB(*config)
+	if os.Getenv("CARDLOOP_LOCAL_DB") == "1" || strings.Contains(connection, "127.0.0.1:54973") {
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(10)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(2273410)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	for _, statement := range strings.Split(schema, ";") {
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, statement); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func seed(ctx context.Context, db *sql.DB) error {
+	email := normalizedEmail(os.Getenv("DEMO_OPERATOR_EMAIL"))
+	password := os.Getenv("DEMO_OPERATOR_PASSWORD")
+	if email != "" && len(password) >= 8 {
+		var role string
+		err := db.QueryRowContext(ctx, `INSERT INTO accounts(id,email,name,password,role) VALUES ('demo-operator',$1,'Cardloop 運営',$2,'operator')
+   ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,password=EXCLUDED.password WHERE accounts.role='operator' RETURNING role`,
+			email, passwordRecord(password)).Scan(&role)
+		if err != nil {
+			return fmt.Errorf("operator configuration: %w", err)
+		}
+	}
+	if os.Getenv("CARDLOOP_SEED") == "0" {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO accounts(id,email,name,password) VALUES ('sample-seller','seller@cardloop.invalid','Cardloop サンプル','') ON CONFLICT DO NOTHING`); err != nil {
+		return err
+	}
+	rows := []struct {
+		id, title, condition, description string
+		price                             int
+		art                               string
+	}{
+		{"sample-aurora", "オーロラの使い", "未使用に近い", "箔押しのサンプルカード。表面のイラストに沿って光が走ります。", 12000, "aurora"},
+		{"sample-tidal", "潮の守護者", "目立った傷なし", "光沢のあるブルーのサンプルカード。", 6800, "tidal"},
+		{"sample-atlas", "星図の旅人", "未使用に近い", "星を題材にした架空シリーズのサンプルカード。", 4200, "atlas"},
+		{"sample-grove", "深緑の庭師", "やや傷あり", "森を題材にした架空シリーズのサンプルカード。", 2800, "grove"},
+		{"sample-pouch", "帆布のミニポーチ", "目立った傷なし", "生成り色の帆布ポーチ。小物入れに使えるサイズのサンプル出品です。", 2600, "plain"},
+	}
+	for _, r := range rows {
+		if _, err := db.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,art)
+    VALUES ($1,'sample-seller',$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, r.id, r.title, r.condition, r.description, r.price, r.art); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, err := openDB(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	if err = seed(ctx, db); err != nil {
+		log.Fatal(err)
+	}
+	ai, err := newGemini(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	app := (&app{db: db, ai: ai}).routes()
+	host := "127.0.0.1"
+	if os.Getenv("K_SERVICE") != "" || os.Getenv("CARDLOOP_BIND_ALL") == "1" {
+		host = "0.0.0.0"
+	}
+	addr := net.JoinHostPort(host, env("PORT", "8787"))
+	server := &http.Server{Addr: addr, Handler: app, ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 35 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second}
+	log.Print("Cardloop listening on ", addr)
+	log.Fatal(server.ListenAndServe())
+}
