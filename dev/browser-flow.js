@@ -28,9 +28,9 @@ async (page) => {
     await link(seller, '出品する').click();
     await seller.getByLabel('商品名').fill(title);
     await seller.getByLabel('希望価格（円）').fill(String(price));
-    if (upload) await seller.getByLabel('出品写真（任意）').setInputFiles('frontend/art/cards.webp');
+    if (upload) await seller.getByLabel('出品写真（任意）').and(seller.locator('input[type=file]')).setInputFiles('frontend/art/pouch.webp');
     if (upload) await expectVisible(seller.getByAltText('出品写真のプレビュー'));
-    await seller.getByLabel('商品説明').fill('検証用に出品した架空カードです。');
+    await seller.getByLabel('商品説明').fill('検証用に出品した商品です。');
     await button(seller, '出品する').click();
     await expectVisible(seller.getByRole('heading', { name: title, exact: true }));
     return new URL(seller.url()).hash;
@@ -44,6 +44,9 @@ async (page) => {
     await expectVisible(item.getByText('最終額を提示済み', { exact: true }));
   };
   try {
+    await buyer.setViewportSize({ width: 390, height: 844 });
+    await seller.setViewportSize({ width: 1280, height: 900 });
+    await operator.setViewportSize({ width: 1280, height: 900 });
     await register(seller, 'browser-seller');
     await register(buyer, 'browser-buyer');
     await login(operator, 'operator@cardloop.test', 'cardloop-local-demo');
@@ -92,6 +95,8 @@ async (page) => {
 
     await link(operator, '運営画面').click();
     await expectVisible(operator.getByRole('heading', { name: '運営の下取り確認' }));
+    await link(operatorCard('オーロラの使い'), '案件を開く').click();
+    await expectVisible(operator.getByRole('heading', { name: '下取り案件の詳細', exact: true }));
     const buyerItem = operatorCard('オーロラの使い');
     await button(buyerItem, '受取を記録する').click();
     await setOffer(buyerItem, 4000);
@@ -114,7 +119,8 @@ async (page) => {
     await expectVisible(buyer.getByText('写真だけでは価格の根拠を確かめられないため、発送前に運営が確認します。', { exact: true }));
     await button(buyer, '運営確認を申し込む').click();
     await expectVisible(buyer.getByText('発送前の運営確認待ち', { exact: true }));
-    await button(operator, '再読み込み').click();
+    await link(operator, '← 運営の案件一覧へ').click();
+    await link(operatorCard('価格表にないカード'), '案件を開く').click();
     const review = operatorCard('価格表にないカード');
     await button(review, '発送を案内する').click();
     await button(buyer, '再読み込み').click();
@@ -128,12 +134,27 @@ async (page) => {
     await expectVisible(buyer.getByText('返送扱い', { exact: true }));
     await expectVisible(buyer.getByRole('link', { name: 'アカウント、購入残高 ¥0' }));
 
+    await link(buyer, '写真査定を始める').click();
+    await buyer.getByLabel('カードの表面').and(buyer.locator('input[type=file]')).setInputFiles('frontend/art/cards.webp');
+    await expectVisible(buyer.getByAltText('査定に使用する表面写真', { exact: true }));
+    await button(buyer, '写真を確認する').click();
+    await expectVisible(buyer.getByRole('heading', { name: '次に撮る写真', exact: true }));
+    await buyer.getByLabel('追加写真').and(buyer.locator('input[type=file]')).setInputFiles('frontend/art/cards.webp');
+    await expectVisible(buyer.getByAltText('査定に使用する追加写真', { exact: true }));
+    await button(buyer, '追加写真を確認する').click();
+    await button(buyer, '運営確認を申し込む').click();
+    await expectVisible(buyer.getByText('発送前の運営確認待ち', { exact: true }));
+    await link(operator, '← 運営の案件一覧へ').click();
+    await link(operatorCard('価格表にないカード').filter({ hasText: '発送前の運営確認待ち' }), '案件を開く').click();
+    await expectVisible(operator.getByAltText('申込み写真', { exact: true }));
+    await expectVisible(operator.getByAltText('追加写真', { exact: true }));
+
     await buyer.setViewportSize({ width: 390, height: 844 });
     await at(buyer, '/');
     await expectVisible(buyer.getByRole('heading', { name: '商品を探す' }));
     const overflows = await buyer.locator('html').evaluate(element => element.scrollWidth > innerWidth);
     if (overflows) throw new Error('Market overflows the mobile viewport');
-    console.log('Verified regular marketplace purchase without trade-ins, registration, two-user DM, buyer/operator split, additional photo, human review, acceptance/refusal, checkout, and 390px market.');
+    console.log('Verified regular marketplace purchase without trade-ins, registration, two-user DM, buyer/operator split, sample and uploaded photo, human review, acceptance/refusal, checkout, and 390px market.');
   } finally {
     await seller.context().close();
     await operator.context().close();

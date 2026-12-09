@@ -123,7 +123,7 @@ function App() {
   }
 
   function show() {
-    if (apiPending && page) return <PageTitle title="公開APIの接続待ち">登録・出品・購入・下取りは、APIのデプロイ後に利用できます。</PageTitle>;
+    if (apiPending && page && !(page === 'listings' && id && !action)) return <PageTitle title="公開APIの接続待ち">登録・出品・購入・下取りは、APIのデプロイ後に利用できます。</PageTitle>;
     if (authLoading && isProtected) return <p role="status">ログインを確認中…</p>;
     if (authError && isProtected) return <Note error>{authError + ' ページを再読み込みしてください。'}</Note>;
     if (!user && isProtected) return <Authentication key="protected" mode="login" next={route} signIn={signIn} />;
@@ -138,7 +138,7 @@ function App() {
     if (page === 'account') return <Account {...common} signOut={signOut} />;
     if (page === 'sell') return <Pending load={settings}>{value => <Sell token={token} settings={value} />}</Pending>;
     if (page === 'operations') return user.role === 'operator'
-      ? <Pending load={settings}>{value => <TradeList key="operator" {...common} operator settings={value} />}</Pending>
+      ? <Pending load={settings}>{value => <TradeList key={route} {...common} operator selectedId={id} settings={value} />}</Pending>
       : <Note error>運営アカウントでログインしてください。</Note>;
     if (page === 'trades') return <Pending load={settings}>{value => id === 'new'
       ? <Estimate key={route} token={token} settings={value} next={nextId} />
@@ -146,12 +146,21 @@ function App() {
     return <Market />;
   }
 
-  const navigation = page === 'trades' || page === 'operations' ? 'trades' : page === 'inbox' || action === 'dm' ? 'inbox' : 'market';
+  const navigation = page === 'trades' || page === 'operations' ? 'trades'
+    : page === 'inbox' || action === 'dm' ? 'inbox'
+    : ['account', 'login', 'register'].includes(page) ? 'account' : 'market';
+  const detailView = page === 'listings' && id && !action;
+  const mobileMenu = [
+    ['market', '/', 'マーケット', 'home'],
+    ['trades', '/trades', '下取り', 'trade'],
+    ['inbox', '/inbox', 'メッセージ', 'chat'],
+    ['account', user ? '/account' : '/login', user ? 'アカウント' : 'ログイン', 'person'],
+  ];
   return <>
     <a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById('content').focus(); }}>本文へ移動</a>
     <header className="site-header"><div className="head-inner">
       <a className="logo" href="#/" aria-label="Cardloop マーケット"><span className="logo-mark" aria-hidden="true" />Cardloop</a>
-      <nav aria-label="メインメニュー">
+      <nav className="desktop-navigation" aria-label="メインメニュー">
         <a href="#/" aria-current={navigation === 'market' ? 'page' : undefined}>マーケット</a>
         <a href="#/trades" aria-current={navigation === 'trades' ? 'page' : undefined}>下取り</a>
         <a href="#/inbox" aria-current={navigation === 'inbox' ? 'page' : undefined}>メッセージ</a>
@@ -164,7 +173,14 @@ function App() {
           : <LinkButton href="/sell">出品する</LinkButton>}
       </div>
     </div></header>
-    <main id="content" tabIndex="-1" className="page">{show()}</main>
+    <main id="content" tabIndex="-1" className={'page' + (detailView ? ' detail-page' : '')}>{show()}</main>
+    <nav className="mobile-navigation" aria-label="モバイルメニュー">
+      {mobileMenu.map(([key, href, label, icon]) => (
+        <a key={key} href={'#' + href} aria-current={navigation === key ? 'page' : undefined}>
+          <span className={'ui-icon i-' + icon} aria-hidden="true" /><span>{label}</span>
+        </a>
+      ))}
+    </nav>
     <footer className="site-footer"><span className="footer-brand">Cardloop</span><span>UTTC ハッカソン用デモ · 発送・検品・支払いは模擬操作</span></footer>
   </>;
 }

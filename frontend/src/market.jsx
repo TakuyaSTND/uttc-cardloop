@@ -1,52 +1,76 @@
 import { useState } from 'react';
 import {
   api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
-  listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, fileTypes, moneyRows, tstamp,
+  listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, PhotoChoice, moneyRows, tstamp,
 } from './shared';
 
+const sampleCatalog = [
+  { id: 'sample-pouch', title: '帆布のミニポーチ', condition: '目立った傷なし', price: 2600, art: 'pouch', description: '生成り色の帆布ポーチ。小物を持ち歩くのにちょうどよいサイズです。' },
+  { id: 'sample-aurora', title: 'オーロラの使い', condition: '未使用に近い', price: 12000, art: 'aurora', description: '箔押しの架空カード。表面の図柄に沿って光が走ります。' },
+  { id: 'sample-tidal', title: '潮の守護者', condition: '目立った傷なし', price: 6800, art: 'tidal', description: '潮の流れを描いた、光沢のあるブルーの架空カードです。' },
+  { id: 'sample-grove', title: '深緑の庭師', condition: 'やや傷あり', price: 2800, art: 'grove', description: '森を題材にした架空シリーズのカードです。' },
+  { id: 'sample-atlas', title: '星図の旅人', condition: '未使用に近い', price: 4200, art: 'atlas', description: '星図と観測機器を題材にした架空シリーズのカードです。' },
+].map(item => ({ ...item, seller_id: 'sample-seller', seller: 'Cardloop サンプル', sold: false }));
+
+const marketItems = () => apiPending ? Promise.resolve(sampleCatalog) : api('/listings');
+const marketItem = id => {
+  if (!apiPending) return api(listingPath(id));
+  const item = sampleCatalog.find(sample => sample.id === id);
+  return item ? Promise.resolve(item) : Promise.reject(new Error('表示例の商品が見つかりません。'));
+};
+
+function ListingGrid({ items }) {
+  if (!items.length) return <p className="empty">条件に合う出品がありません。</p>;
+  return <div className="cards">
+    {items.map(item => <a key={item.id} className="listing" href={'#' + listingPath(item.id)}>
+      <div className="listing-visual">
+        <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} image={listingImage(item)} sold={item.sold} />
+        <strong className="listing-price">{yen(item.price)}</strong>
+      </div>
+      <div className="listing-info"><h3>{item.title}</h3><p>{item.condition}</p></div>
+    </a>)}
+  </div>;
+}
+
 export function Market() {
-  const listings = useLoad(() => api('/listings'), []);
+  const listings = useLoad(marketItems, []);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('new');
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
   return <>
-    <section className="hero">
-      <div>
-        <h1>見つける。<br />ゆずる。つながる。</h1>
-        <p>気になる商品を探したり、手持ちの品を出品したりできるフリマ。</p>
-        <div className="actions"><LinkButton href="/sell" variant="lime">商品を出品する</LinkButton></div>
+    <section className="market-panel" aria-labelledby="market-title">
+      <div className="market-heading">
+        <div><h1 id="market-title">マーケット</h1><p>気になる商品を探す</p></div>
+        <span className="market-motif" aria-hidden="true" />
       </div>
-      <div className="hero-art" aria-hidden="true"><div className="collectible aurora" /><div className="collectible tidal" /></div>
+      <div className="market-search">
+        <span className="ui-icon i-search" aria-hidden="true" />
+        <input aria-label="商品名で検索" type="search" placeholder="商品名で検索" value={query} onChange={e => setQuery(e.target.value)} />
+      </div>
     </section>
-    <section aria-labelledby="listings-title">
-      <div className="section-head">
-        <h2 id="listings-title">商品を探す</h2>
-        {!apiPending && <div className="filters">
-          <input aria-label="商品名で検索" type="search" placeholder="商品名で検索" value={query} onChange={e => setQuery(e.target.value)} />
+    <section className="market-feed" aria-labelledby="listings-title">
+      <div className="feed-heading">
+        <h2 id="listings-title">{query.trim() ? '検索結果' : '商品を探す'}</h2>
+        <div className="filters">
+          <Button variant={onlyAvailable ? 'filter-chip selected' : 'filter-chip'} aria-pressed={onlyAvailable} onClick={() => setOnlyAvailable(value => !value)}>販売中のみ</Button>
           <select aria-label="並び順" value={sort} onChange={e => setSort(e.target.value)}>
             <option value="new">新着順</option><option value="price">価格が安い順</option>
           </select>
-          <Button variant="secondary" onClick={listings.refresh} disabled={listings.pending}>更新</Button>
-        </div>}
+          {!apiPending && <Button variant="ghost" onClick={listings.refresh} disabled={listings.pending}>更新</Button>}
+        </div>
       </div>
-      {apiPending ? <div className="empty" role="status">
-        <strong>公開APIの接続待ち</strong><p>商品一覧・登録・購入は、APIのデプロイ後に利用できます。</p>
-      </div> : <Pending load={listings}>{items => {
-        const visible = items.filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()));
+      {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　公開APIの接続待ち。以下は表示例です。</p>}
+      <Pending load={listings}>{items => {
+        const visible = items.filter(item => (!onlyAvailable || !item.sold) && item.title.toLowerCase().includes(query.trim().toLowerCase()));
         if (sort === 'price') visible.sort((a, b) => a.price - b.price);
-        return visible.length ? <div className="cards">
-          {visible.map(item => <a key={item.id} className="listing" href={'#' + listingPath(item.id)}>
-            <Art art={item.art} image={listingImage(item)} sold={item.sold} />
-            <div className="listing-info">
-              <span className="pill gray">{item.condition}</span>
-              <h3>{item.title}</h3><strong>{yen(item.price)}</strong>
-            </div>
-          </a>)}
-        </div> : <p className="empty">条件に合う出品がありません。</p>;
-      }}</Pending>}
+        return <ListingGrid items={visible} />;
+      }}</Pending>
     </section>
-    <aside className="panel line trade-promo" aria-label="トレカ下取り">
-      <div><h2>トレカの下取り</h2><p className="muted">手持ちのトレカを査定に出し、下取り残高を次の購入に使えます。</p></div>
-      <LinkButton href="/trades/new" variant="secondary">トレカを写真査定</LinkButton>
+    <aside className="trade-promo" aria-label="トレカ下取り">
+      <div><h2>トレカを下取りに</h2><p>手持ちのカードを写真査定し、成立した下取りの残高を次の購入に使えます。</p>
+        <LinkButton href="/trades/new" variant="lime">トレカを写真査定</LinkButton>
+      </div>
+      <div className="promo-card collectible aurora" aria-hidden="true" />
     </aside>
   </>;
 }
@@ -82,6 +106,7 @@ export function Sell({ token, settings }) {
   const [description, setDescription] = useState('');
   const [image, setImage] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoKey, setPhotoKey] = useState(0);
   const action = useAction();
   function submit(event) {
     event.preventDefault();
@@ -100,52 +125,81 @@ export function Sell({ token, settings }) {
       setDescription(result.description);
     });
   }
+  function addPhoto(file) {
+    if (!file) return;
+    setPhotoBusy(true);
+    action.run(async () => {
+      try { setImage(await photoData(file)); }
+      finally { setPhotoBusy(false); }
+    });
+  }
   return <section className="narrow">
     <PageTitle title="商品を出品" back="/" />
-    <form className="panel stack" onSubmit={submit}>
-      <Field label="商品名"><input name="title" required maxLength={80} /></Field>
-      <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
-      <Field label="希望価格（円）"><input name="price" type="number" inputMode="numeric" min="1" max="1000000" step="1" required /></Field>
-      <Field label="出品写真（任意）">
-        <input type="file" accept={fileTypes} onChange={event => {
-          const file = event.target.files[0];
-          setImage('');
-          setPhotoBusy(true);
-          action.run(async () => {
-            try { setImage(await photoData(file)); }
-            finally { setPhotoBusy(false); }
-          });
-        }} />
-      </Field>
-      {image && <img className="photo-preview" src={image} alt="出品写真のプレビュー" />}
-      {settings.gemini ? <div className="stack">
-        <small>{settings.geminiMode === 'gemini-vertex' ? 'Gemini Enterprise Agent Platform' : 'Gemini Developer API'}</small>
-        <Field label="写真や現物で確認した特徴"><input name="facts" maxLength={700} placeholder="例　素材は布、左下に小さな汚れ" /></Field>
-        <div><Button variant="secondary" disabled={action.pending || photoBusy} onClick={draft}>Geminiで説明を下書き</Button></div>
-      </div> : <small>説明の自動生成はGeminiの接続設定後に利用できます。</small>}
-      <Field label="商品説明"><textarea name="description" required value={description} maxLength={1500} onChange={event => setDescription(event.target.value)} /></Field>
-      <Note error>{action.error}</Note>
-      <Button type="submit" disabled={action.pending || photoBusy}>出品する</Button>
+    <form className="stack" onSubmit={submit}>
+      <section className="panel stack photo-panel">
+        <h2>商品写真</h2>
+        <div className="photo-slot">
+          {image
+            ? <img src={image} alt="出品写真のプレビュー" />
+            : <span className="ui-icon i-camera" aria-hidden="true" />}
+        </div>
+        <PhotoChoice key={photoKey} label="出品写真（任意）" hint="商品全体が写る明るい写真を選んでください。"
+          disabled={action.pending} onChoose={addPhoto} />
+        {photoBusy && <p role="status">プレビューを準備中…</p>}
+        {image && <div><Button variant="ghost" disabled={action.pending} onClick={() => { setImage(''); setPhotoKey(value => value + 1); }}>写真を外す</Button></div>}
+      </section>
+      <section className="panel stack">
+        <h2>商品情報</h2>
+        <Field label="商品名"><input name="title" required maxLength={80} /></Field>
+        <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
+        {settings.gemini && <details className="draft-tool">
+          <summary>Geminiで商品説明を作る</summary>
+          <div className="stack">
+            <small>{settings.geminiMode === 'gemini-vertex' ? 'Gemini Enterprise Agent Platform' : 'Gemini Developer API'}</small>
+            <Field label="写真や現物で確認した特徴"><input name="facts" maxLength={700} placeholder="素材は布、左下に小さな汚れ" /></Field>
+            <div><Button variant="secondary" disabled={action.pending || photoBusy} onClick={draft}>Geminiで説明を下書き</Button></div>
+          </div>
+        </details>}
+        <Field label="商品説明"><textarea name="description" required value={description} maxLength={1500} onChange={event => setDescription(event.target.value)} /></Field>
+        <Field label="希望価格（円）"><input name="price" type="number" inputMode="numeric" min="1" max="1000000" step="1" required /></Field>
+        <Note error>{action.error}</Note>
+        <Button type="submit" disabled={action.pending || photoBusy}>出品する</Button>
+      </section>
     </form>
   </section>;
 }
 
 export function Listing({ id, user }) {
-  const load = useLoad(() => api(listingPath(id)), [id]);
+  const load = useLoad(() => marketItem(id), [id]);
   return <Pending load={load}>{item => <>
     <a className="back" href="#/">← マーケットへ</a>
+    {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　この商品は表示例です。</p>}
     <section className="split details">
-      <Art art={item.art} title={item.title + 'の商品画像'} image={listingImage(item)} sold={item.sold} />
-      <div className="panel stack">
-        <div><span className="pill gray">{item.condition}</span><h1>{item.title}</h1><p className="price"><strong>{yen(item.price)}</strong></p></div>
-        <p className="desc">{item.description}</p>
-        <p className="muted">出品者　{item.seller}</p>
-        {user?.id === item.seller_id
-          ? <LinkButton href="/inbox" variant="secondary">メッセージを確認</LinkButton>
-          : <div className="actions">
-              {!item.sold && <LinkButton href={checkoutPath(id)}>購入手続きへ</LinkButton>}
-              {item.seller_id !== 'sample-seller' && <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
-            </div>}
+      <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} title={item.title + 'の商品画像'} image={listingImage(item)} sold={item.sold} />
+      <div className="item-body">
+        <section className="panel stack item-summary">
+          <div className="item-heading">
+            <h1>{item.title}</h1>
+            <p className="item-price">{yen(item.price)}</p>
+          </div>
+          <dl className="item-facts">
+            <div><dt>商品の状態</dt><dd><span className="pill gray">{item.condition}</span></dd></div>
+            <div><dt>出品者</dt><dd><span className="avatar" aria-hidden="true">{Array.from(item.seller)[0]}</span>{item.seller}</dd></div>
+          </dl>
+          <div className="item-actions">
+            {apiPending ? <Note>公開APIへの接続後に購入・DMが使えます。</Note>
+              : user?.id === item.seller_id
+                ? <LinkButton href="/inbox" variant="secondary">メッセージを確認</LinkButton>
+                : <>
+                    {item.seller_id !== 'sample-seller' && <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
+                    {!item.sold && <LinkButton href={checkoutPath(id)}>購入手続きへ</LinkButton>}
+                    {item.sold && <Note>この商品は売り切れました。</Note>}
+                  </>}
+          </div>
+        </section>
+        <section className="panel stack item-description">
+          <h2>商品説明</h2><p className="desc">{item.description}</p>
+        </section>
       </div>
     </section>
   </>}</Pending>;
@@ -160,23 +214,34 @@ export function Checkout({ id, user, token, refreshUser }) {
     <Pending load={load}>{item => {
       const credit = receipt?.credit ?? Math.min(user.balance, item.price);
       const payment = receipt?.payment ?? item.price - credit;
-      return <div className="panel stack">
-        <div className="line"><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
-        <div className="checkout-box">{moneyRows(item.price, credit, payment)}</div>
-        {receipt
-          ? <><Note>購入を記録しました。下取り残高は {yen(user.balance)} です。</Note><LinkButton variant="secondary" href="/account">購入履歴へ</LinkButton></>
-          : item.seller_id === user.id || item.sold
-            ? <Note error>{item.sold ? 'この商品は売り切れました。' : '自分の出品は購入できません。'}</Note>
-            : <>
-              {payment > 10000 && <Note error>残高充当後の不足額は、1回10,000円までです。下取りで残高を増やすと購入できる場合があります。</Note>}
-              <Note error>{action.error}</Note>
-              <Button disabled={action.pending || payment > 10000} onClick={() => action.run(async () => {
-                try { setReceipt(await api(listingPath(id) + '/buy', { token, method: 'POST', data: { credit, payment } })); }
-                catch (error) { if (error.status === 409) load.refresh(); throw error; }
-                finally { await refreshUser().catch(() => {}); }
-              })}>{credit > 0 ? '残高を充当して購入' : '模擬決済で購入'}</Button>
-              <LinkButton href={'/trades/new' + tradePaths(id)} variant="secondary">手持ちのトレカを下取り</LinkButton>
-            </>}
+      return <div className="stack">
+        <div className="panel checkout-item">
+          <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} image={listingImage(item)} />
+          <div><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
+        </div>
+        <div className="panel stack">
+          <div className="line"><h2>支払い内訳</h2><span className="pill gray">模擬決済</span></div>
+          <div className="checkout-box">{moneyRows(item.price, credit, payment)}</div>
+          {receipt
+            ? <><Note>購入を記録しました。下取り残高は {yen(user.balance)} です。</Note><LinkButton variant="secondary" href="/account">購入履歴へ</LinkButton></>
+            : item.seller_id === user.id || item.sold
+              ? <Note error>{item.sold ? 'この商品は売り切れました。' : '自分の出品は購入できません。'}</Note>
+              : <>
+                {payment > 10000 && <Note error>残高充当後の不足額は、1回10,000円までです。下取りで残高を増やすと購入できる場合があります。</Note>}
+                <Note error>{action.error}</Note>
+                <Button disabled={action.pending || payment > 10000} onClick={() => action.run(async () => {
+                  try { setReceipt(await api(listingPath(id) + '/buy', { token, method: 'POST', data: { credit, payment } })); }
+                  catch (error) { if (error.status === 409) load.refresh(); throw error; }
+                  finally { await refreshUser().catch(() => {}); }
+                })}>{credit > 0 ? '残高を充当して購入' : '模擬決済で購入'}</Button>
+              </>}
+        </div>
+        {!receipt && !item.sold && item.seller_id !== user.id && (
+          <aside className="panel checkout-trade">
+            <div><h2>トレカの下取り残高を使う</h2><p>手持ちのカードを査定し、下取り成立後にこの購入へ戻れます。</p></div>
+            <LinkButton href={'/trades/new' + tradePaths(id)} variant="secondary">手持ちのトレカを下取り</LinkButton>
+          </aside>
+        )}
       </div>;
     }}</Pending>
   </section>;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export const apiPending = import.meta.env.VITE_CARDLOOP_API_PENDING === '1';
 export const origin = (import.meta.env.VITE_CARDLOOP_API_ORIGIN || '').replace(/\/$/, '');
@@ -119,4 +119,16 @@ export async function photoData(file) {
   }
 }
 
-export const fileTypes = 'image/jpeg,image/png,image/webp';
+const fileTypes = 'image/jpeg,image/png,image/webp';
+
+export function PhotoChoice({ label, onChoose, disabled, hint }) {
+  const camera = useRef(null);
+  function select(event) {
+    onChoose(event.target.files[0]);
+  }
+  return <div className="photo-choice">
+    <Field label={label} hint={hint}><input className="photo-input" type="file" accept={fileTypes} disabled={disabled} onChange={select} /></Field>
+    <input ref={camera} type="file" accept={fileTypes} capture="environment" disabled={disabled} onChange={select} hidden />
+    <Button variant="secondary" aria-label={label + "をカメラで撮る"} disabled={disabled} onClick={() => camera.current?.click()}>カメラを開く</Button>
+  </div>;
+}
