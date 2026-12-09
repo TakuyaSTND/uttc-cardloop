@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"slices"
 	"time"
@@ -36,11 +35,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		}
 		images = append(images, image)
 	}
-	result, err := observe(r.Context(), a.ai, images, data.Sample, data.SampleCloseup)
-	if err != nil {
-		log.Printf("Gemini image observation: %v", err)
-		return rejected(502, "Geminiの写真所見を取得できませんでした。時間をおいて再試行してください。")
-	}
+	result := observe(r.Context(), a.ai, images, data.Sample, data.SampleCloseup)
 	var priceRange []int
 	switch {
 	case result.NextPhoto != "":
@@ -62,7 +57,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		if err != nil {
 			return err
 		}
-		if _, err = a.db.ExecContext(r.Context(), `INSERT INTO estimates(id,account_id,catalog_code,image,extra_image,amount,result)
+		if _, err := a.db.ExecContext(r.Context(), `INSERT INTO estimates(id,account_id,catalog_code,image,extra_image,amount,result)
     VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7)`, id, u.ID, data.Code, data.Photo, data.ExtraPhoto, amount, string(serialized)); err != nil {
 			return err
 		}
