@@ -123,6 +123,7 @@ async (page) => {
     await link(operatorCard('価格表にないカード'), '案件を開く').click();
     const review = operatorCard('価格表にないカード');
     await button(review, '発送を案内する').click();
+    await expectVisible(review.getByText('発送待ち', { exact: true }));
     await button(buyer, '再読み込み').click();
     await button(buyer, '発送を記録する').click();
     await expectVisible(buyer.getByText('運営への発送済み', { exact: true }));
