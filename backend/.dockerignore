@@ -1,4 +1,8 @@
-node_modules
-.cardloop-db
+.gcloudignore
+.git
 .env*
-test
+.cardloop-db*/
+node_modules/
+*.exe
+*_test.go
+test/
