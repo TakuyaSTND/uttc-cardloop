@@ -70,7 +70,7 @@ func (a *app) routes() http.Handler {
 		return rejected(404, "ページが見つかりません。")
 	}))
 	if dir := os.Getenv("CARDLOOP_FRONTEND_DIR"); dir != "" {
-		mux.Handle("GET /", http.FileServer(http.Dir(dir)))
+		mux.Handle("/", http.FileServer(http.Dir(dir)))
 	}
 	origins := strings.Split(os.Getenv("FRONTEND_ORIGIN"), ",")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -18,7 +18,7 @@ async (page) => {
   };
   const register = async (context, name) => {
     await at(context, '/register');
-    await context.getByLabel('表示名').fill(name);
+    await context.getByLabel('表示名').fill(name + '-' + suffix);
     await context.getByLabel('メールアドレス').fill(name + '-' + suffix + '@cardloop.test');
     await context.getByLabel('パスワード').fill(password);
     await button(context, '登録する').click();
@@ -35,10 +35,13 @@ async (page) => {
     await expectVisible(seller.getByRole('heading', { name: title, exact: true }));
     return new URL(seller.url()).hash;
   };
-  const setOffer = async (amount) => {
-    await operator.getByLabel('検品後の最終額（円）').fill(String(amount));
-    await button(operator, '最終額を提示する').click();
-    await expectVisible(operator.getByText('最終額を提示済み', { exact: true }));
+  const operatorCard = name => operator.getByRole('article')
+    .filter({ hasText: 'browser-buyer-' + suffix })
+    .filter({ has: operator.getByRole('heading', { name, exact: true }) });
+  const setOffer = async (item, amount) => {
+    await item.getByLabel('検品後の最終額（円）').fill(String(amount));
+    await button(item, '最終額を提示する').click();
+    await expectVisible(item.getByText('最終額を提示済み', { exact: true }));
   };
   try {
     await register(seller, 'browser-seller');
@@ -89,9 +92,9 @@ async (page) => {
 
     await link(operator, '運営画面').click();
     await expectVisible(operator.getByRole('heading', { name: '運営の下取り確認' }));
-    const buyerItem = operator.getByRole('article').filter({ hasText: 'browser-buyer' }).first();
+    const buyerItem = operatorCard('オーロラの使い');
     await button(buyerItem, '受取を記録する').click();
-    await setOffer(4000);
+    await setOffer(buyerItem, 4000);
     await button(buyer, '再読み込み').click();
     await button(buyer, '¥4,000で同意する').click();
     await expectVisible(buyer.getByText('下取り成立', { exact: true }));
@@ -112,13 +115,14 @@ async (page) => {
     await button(buyer, '運営確認を申し込む').click();
     await expectVisible(buyer.getByText('発送前の運営確認待ち', { exact: true }));
     await button(operator, '再読み込み').click();
-    await button(operator, '発送を案内する').click();
+    const review = operatorCard('価格表にないカード');
+    await button(review, '発送を案内する').click();
     await button(buyer, '再読み込み').click();
     await button(buyer, '発送を記録する').click();
     await expectVisible(buyer.getByText('運営への発送済み', { exact: true }));
     await button(operator, '再読み込み').click();
-    await button(operator, '受取を記録する').click();
-    await setOffer(3300);
+    await button(review, '受取を記録する').click();
+    await setOffer(review, 3300);
     await button(buyer, '再読み込み').click();
     await button(buyer, '同意せず返送する').click();
     await expectVisible(buyer.getByText('返送扱い', { exact: true }));
