@@ -36,7 +36,7 @@ async function cropPhoto(source, { left, right, top, bottom }) {
   return canvas.toDataURL('image/jpeg', .83);
 }
 
-function Capture({ onPhoto, onSample, sampleOnly, busy }) {
+function Capture({ onPhoto, onSample, busy }) {
   const video = useRef(null);
   const [camera, setCamera] = useState(false);
   const [ready, setReady] = useState(false);
@@ -75,24 +75,68 @@ function Capture({ onPhoto, onSample, sampleOnly, busy }) {
   }
 
   return <section className="panel stack appraisal-capture">
-    {!sampleOnly && <>
-      {camera ? <div className="camera-preview">
-        <video ref={video} playsInline autoPlay muted onLoadedMetadata={() => setReady(true)} />
-        <span aria-hidden="true" />
-      </div> : <div className="camera-placeholder"><span className="ui-icon i-camera" aria-hidden="true" /><span>カード番号と四隅が写るように撮ってください</span></div>}
-      <Note error>{error}</Note>
-      {camera
-        ? <Button onClick={takePhoto} disabled={!ready || busy}>写真を撮る</Button>
-        : <Button disabled={busy} onClick={() => { setError(''); setReady(false); setCamera(true); }}>カメラを開く</Button>}
-      <label className="field"><span>写真ファイルを選ぶ</span>
-        <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => {
-          const file = event.target.files[0];
-          if (file) onPhoto(file);
-          event.target.value = '';
-        }} />
-      </label>
-    </>}
-    {onSample && <Button variant={sampleOnly ? '' : 'secondary'} onClick={onSample} disabled={busy}>サンプル写真を使う</Button>}
+    {camera ? <div className="camera-preview">
+      <video ref={video} playsInline autoPlay muted onLoadedMetadata={() => setReady(true)} />
+      <span aria-hidden="true" />
+    </div> : <div className="camera-placeholder"><span className="ui-icon i-camera" aria-hidden="true" /><span>カード番号と四隅が写るように撮ってください</span></div>}
+    <Note error>{error}</Note>
+    {camera
+      ? <Button onClick={takePhoto} disabled={!ready || busy}>写真を撮る</Button>
+      : <Button disabled={busy} onClick={() => { setError(''); setReady(false); setCamera(true); }}>カメラを開く</Button>}
+    <label className="field"><span>写真ファイルを選ぶ</span>
+      <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => {
+        const file = event.target.files[0];
+        if (file) onPhoto(file);
+        event.target.value = '';
+      }} />
+    </label>
+    {onSample && <Button variant="secondary" onClick={onSample} disabled={busy}>サンプルカメラを開く</Button>}
+  </section>;
+}
+
+function SampleCamera({ title, subject, instruction, children, onCancel, onUse }) {
+  const [captured, setCaptured] = useState(false);
+  const shutter = useRef(null);
+  const heading = useRef(null);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+
+  function capture() {
+    setCaptured(true);
+    requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
+  }
+
+  function retake() {
+    setCaptured(false);
+    requestAnimationFrame(() => shutter.current?.focus({ preventScroll: true }));
+  }
+
+  return <section className="sample-camera" aria-labelledby="sample-camera-title">
+    <header className="sample-camera-header">
+      <button className="sample-camera-back" type="button" onClick={onCancel} aria-label="撮影をやめる">← 戻る</button>
+      <div>
+        <h1 id="sample-camera-title" ref={heading} tabIndex={-1}>{captured ? '撮影結果' : title}</h1>
+        {subject && <p>{subject}</p>}
+      </div>
+      <span className="sample-camera-tag">サンプル</span>
+    </header>
+    <div className="sample-camera-scene">
+      <p className="sample-camera-instruction">{captured ? 'この写真を使うか、撮り直してください。' : instruction}</p>
+      <div className="sample-camera-image">
+        {children}
+        {!captured && <span className="sample-camera-frame" aria-hidden="true" />}
+      </div>
+    </div>
+    {captured ? <div className="sample-camera-actions">
+      <Button variant="sample-retake" onClick={retake}>撮り直す</Button>
+      <Button variant="lime" onClick={onUse}>この写真を使う</Button>
+    </div> : <div className="sample-camera-controls">
+      <button ref={shutter} className="sample-shutter" type="button" onClick={capture} aria-label="シャッターを押す" />
+      <span aria-hidden="true">シャッター</span>
+    </div>}
   </section>;
 }
 
@@ -218,14 +262,14 @@ export function Appraisal({ user, token, next }) {
   function selectCapture(kind, card) {
     setTarget({ kind, id: card.id });
     setPicked('');
-    setStep('evidence');
+    setStep(card.sample ? 'sample-evidence' : 'evidence');
   }
-  function applyEvidence() {
+  function applyEvidence(photo) {
     const card = draft.current.cards.find(item => item.id === target.id);
     if (!card) return;
     const change = target.kind === 'extra'
-      ? { extra: picked === 'sample' ? '' : picked, closeup: card.sample || card.closeup }
-      : { front: picked === 'sample' ? '' : picked, extra: '', closeup: false, manual: false };
+      ? { extra: card.sample ? '' : photo, closeup: card.sample || card.closeup }
+      : { front: card.sample ? '' : photo, extra: '', closeup: false, manual: false };
     const revised = { ...card, ...change, revision: crypto.randomUUID(), error: '', estimate: null };
     patchCard(card.id, revised);
     setStep('results');
@@ -250,15 +294,27 @@ export function Appraisal({ user, token, next }) {
   const evidenceCard = view.cards.find(card => card.id === target?.id);
   const done = view.cards.filter(card => !card.excluded && card.estimate).length;
   const total = view.cards.filter(card => !card.excluded).length;
+  const sampleCapture = step === 'sample-camera' || (user.demo && step === 'capture');
+  function cancelSample() {
+    if (!user.demo) setStep('capture');
+    else if (view.original) setStep(view.reviewed ? 'results' : 'confirm');
+    else jump(back);
+  }
 
   return <section className="narrow stack appraisal">
-    <PageTitle title={titles[step]} back={back} backLabel={next ? '購入手続きへ戻る' : '下取り一覧へ'} />
+    {!sampleCapture && step !== 'sample-evidence' &&
+      <PageTitle title={titles[step]} back={back} backLabel={next ? '購入手続きへ戻る' : '下取り一覧へ'} />}
     <Note error>{storageError}</Note>
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
-    {step === 'capture' && <>
-      {user.demo ? <Note>デモはサンプルのカード写真を使います。</Note> : <p>複数のカードを撮るときは、重ならないように並べてください。</p>}
+    {sampleCapture && <SampleCamera key="sample-overview" title="カードを撮る"
+      instruction="カードが重ならず、四隅が枠に入るように撮ります。" onCancel={cancelSample}
+      onUse={() => chooseOriginal(sampleSheet, true)}>
+      <img src={sampleSheet} alt="テーブルに並べた4枚のサンプルカード" />
+    </SampleCamera>}
+    {step === 'capture' && !user.demo && <>
+      <p>複数のカードを撮るときは、重ならないように並べてください。</p>
       <Capture onPhoto={file => action.run(async () => chooseOriginal(await photoData(file), false))}
-        onSample={() => chooseOriginal(sampleSheet, true)} sampleOnly={user.demo} busy={action.pending} />
+        onSample={() => setStep('sample-camera')} busy={action.pending} />
       {view.original && <Button variant="secondary" onClick={() => setStep(view.reviewed ? 'results' : 'confirm')}>撮影済みの写真へ戻る</Button>}
     </>}
     {step === 'confirm' && <section className="panel stack">
@@ -303,22 +359,28 @@ export function Appraisal({ user, token, next }) {
       </article>)}
       <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定を開く</LinkButton>
     </>}
+    {step === 'sample-evidence' && evidenceCard && <SampleCamera key={evidenceCard.id + target.kind}
+      title={target.kind === 'extra' ? '指定箇所を撮る' : 'このカードを撮り直す'}
+      subject={evidenceCard.identifier || '選択したカード'}
+      instruction={target.kind === 'extra' ? evidenceCard.estimate?.result.nextPhoto : 'このカードの表面と四隅を枠に入れてください。'}
+      onCancel={() => setStep('results')} onUse={() => applyEvidence('')}>
+      <CardPicture card={evidenceCard} extra={target.kind === 'extra'} />
+    </SampleCamera>}
     {step === 'evidence' && evidenceCard && <>
       <section className="panel stack">
         <h2>{evidenceCard.identifier || '選択したカード'}</h2>
         {target.kind === 'extra' && <p className="capture-guide">{evidenceCard.estimate?.result.nextPhoto}</p>}
         <CardPicture card={evidenceCard} />
       </section>
-      <Capture sampleOnly={evidenceCard.sample} busy={action.pending}
-        onSample={evidenceCard.sample ? () => { setPicked('sample'); setStep('confirm-evidence'); } : undefined}
+      <Capture busy={action.pending}
         onPhoto={file => action.run(async () => { setPicked(await photoData(file)); setStep('confirm-evidence'); })} />
       <Button variant="secondary" onClick={() => setStep('results')}>結果へ戻る</Button>
     </>}
     {step === 'confirm-evidence' && evidenceCard && <section className="panel stack">
-      {picked === 'sample' ? <CardPicture card={evidenceCard} extra={target.kind === 'extra'} /> : <img className="appraisal-evidence" src={picked} alt="確認する撮影写真" />}
+      <img className="appraisal-evidence" src={picked} alt="確認する撮影写真" />
       <div className="actions">
         <Button variant="secondary" onClick={() => setStep('evidence')}>撮影へ戻る</Button>
-        <Button onClick={applyEvidence} disabled={action.pending}>このカードの写真を確認する</Button>
+        <Button onClick={() => applyEvidence(picked)} disabled={action.pending}>このカードの写真を確認する</Button>
       </div>
     </section>}
     <Note error>{action.error}</Note>
