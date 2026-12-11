@@ -94,8 +94,9 @@ function Capture({ onPhoto, onSample, busy }) {
   </section>;
 }
 
-function SampleCamera({ title, subject, instruction, children, onCancel, onUse }) {
+function SampleCamera({ title, subject, instruction, photo, children, onCancel, onUse }) {
   const [captured, setCaptured] = useState(false);
+  const [photoState, setPhotoState] = useState(photo ? 'loading' : 'ready');
   const shutter = useRef(null);
   const heading = useRef(null);
 
@@ -126,7 +127,11 @@ function SampleCamera({ title, subject, instruction, children, onCancel, onUse }
     <div className="sample-camera-scene">
       <p className="sample-camera-instruction">{captured ? 'この写真を使うか、撮り直してください。' : instruction}</p>
       <div className="sample-camera-image">
-        {children}
+        {photo ? <img src={photo} alt="4枚のサンプルカード" fetchPriority="high"
+          onLoad={() => setPhotoState('ready')} onError={() => setPhotoState('error')} /> : children}
+        {photoState !== 'ready' && <span className="sample-camera-loading" role="status">
+          {photoState === 'error' ? '写真を読み込めませんでした。撮影へ入り直してください。' : '写真を読み込み中…'}
+        </span>}
         {!captured && <span className="sample-camera-frame" aria-hidden="true" />}
       </div>
     </div>
@@ -134,7 +139,7 @@ function SampleCamera({ title, subject, instruction, children, onCancel, onUse }
       <Button variant="sample-retake" onClick={retake}>撮り直す</Button>
       <Button variant="lime" onClick={onUse}>この写真を使う</Button>
     </div> : <div className="sample-camera-controls">
-      <button ref={shutter} className="sample-shutter" type="button" onClick={capture} aria-label="シャッターを押す" />
+      <button ref={shutter} className="sample-shutter" type="button" onClick={capture} aria-label="シャッターを押す" disabled={photoState !== 'ready'} />
       <span aria-hidden="true">シャッター</span>
     </div>}
   </section>;
@@ -307,10 +312,8 @@ export function Appraisal({ user, token, next }) {
     <Note error>{storageError}</Note>
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
     {sampleCapture && <SampleCamera key="sample-overview" title="カードを撮る"
-      instruction="カードが重ならず、四隅が枠に入るように撮ります。" onCancel={cancelSample}
-      onUse={() => chooseOriginal(sampleSheet, true)}>
-      <img src={sampleSheet} alt="テーブルに並べた4枚のサンプルカード" />
-    </SampleCamera>}
+      instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleSheet} onCancel={cancelSample}
+      onUse={() => chooseOriginal(sampleSheet, true)} />}
     {step === 'capture' && !user.demo && <>
       <p>複数のカードを撮るときは、重ならないように並べてください。</p>
       <Capture onPhoto={file => action.run(async () => chooseOriginal(await photoData(file), false))}

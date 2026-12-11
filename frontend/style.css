@@ -1525,6 +1525,16 @@ small {
   height: 100%;
   object-fit: contain;
 }
+.sample-camera-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  text-align: center;
+  font-size: 13px;
+  background: #2b2234;
+}
 .sample-camera-image .appraisal-card-art,
 .sample-camera-image .art-frame,
 .sample-camera-image .collectible {
@@ -1568,6 +1578,10 @@ small {
 .sample-shutter:hover,
 .sample-shutter:active {
   background-color: #cfd880;
+}
+.sample-shutter:disabled {
+  opacity: .5;
+  cursor: wait;
 }
 .sample-shutter:focus-visible,
 .sample-camera-back:focus-visible {
