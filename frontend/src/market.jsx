@@ -93,30 +93,33 @@ export function Market() {
   </>;
 }
 
-export function Authentication({ mode, next, signIn }) {
+export function Authentication({ mode, next, signIn, demoLogin, loading }) {
   const register = mode === 'register';
   const action = useAction();
   function submit(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
     action.run(async () => {
-      signIn(await api('/' + mode, { method: 'POST', data }));
-      jump(next);
+      const session = await api('/' + mode, { method: 'POST', data });
+      signIn(session);
+      jump(session.user.demo && next === '/' ? '/trades/new' : next);
     });
   }
   const redirect = '?next=' + encodeURIComponent(next);
+  const prefill = register ? undefined : demoLogin;
   return <section className="narrow">
     <PageTitle title={register ? 'アカウントを登録' : 'ログイン'} />
-    <form className="panel stack" onSubmit={submit}>
+    {!register && loading ? <p role="status">ログイン画面を準備中…</p> : <form className="panel stack" onSubmit={submit}>
+      {prefill && <p className="note">デモ用の情報でサンプル査定を試せます。ご自身のアカウントで使う場合は入力欄を書き換えてください。</p>}
       {register && <Field label="表示名"><input name="name" autoComplete="nickname" maxLength={40} required /></Field>}
-      <Field label="メールアドレス"><input name="email" type="email" autoComplete="email" required /></Field>
+      <Field label="メールアドレス"><input name="email" type="email" autoComplete="email" defaultValue={prefill?.email} required /></Field>
       <Field label="パスワード" hint={register ? '8文字以上' : undefined}>
-        <input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} required minLength={register ? 8 : 1} maxLength={128} />
+        <input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} defaultValue={prefill?.password} required minLength={register ? 8 : 1} maxLength={128} />
       </Field>
       <Note error>{action.error}</Note>
       <Button type="submit" disabled={action.pending}>{register ? '登録する' : 'ログイン'}</Button>
       <LinkButton variant="ghost" href={(register ? '/login' : '/register') + redirect}>{register ? 'ログインへ' : '新規登録へ'}</LinkButton>
-    </form>
+    </form>}
   </section>;
 }
 
@@ -210,6 +213,7 @@ export function Listing({ id, user }) {
           </dl>
           <div className="item-actions">
             {apiPending ? <Note>公開APIへの接続後に購入・DMが使えます。</Note>
+              : user?.demo ? <LinkButton href="/trades/new" variant="secondary">トレカのサンプル査定へ</LinkButton>
               : user?.id === item.seller_id
                 ? <LinkButton href="/inbox" variant="secondary">メッセージを確認</LinkButton>
                 : <>

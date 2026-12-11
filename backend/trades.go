@@ -17,6 +17,9 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
+	if u.Demo && (!data.Sample || data.Photo != "" || data.ExtraPhoto != "") {
+		return rejected(403, "デモではサンプル写真を使用してください。")
+	}
 	card, ok := catalog[data.Code]
 	if !ok {
 		return rejected(400, "カードを選んでください。")
@@ -47,7 +50,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		result.Route = "operator_review"
 	}
 	id := ""
-	if result.Route != "more_photo" {
+	if !u.Demo && result.Route != "more_photo" {
 		id = newToken()
 		amount := 0
 		if len(priceRange) > 0 {

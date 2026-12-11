@@ -12,6 +12,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '7 days')
 );
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS demo_accounts (
+  id text PRIMARY KEY,
+  session_hash text UNIQUE NOT NULL,
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '2 hours')
+);
+CREATE INDEX IF NOT EXISTS demo_accounts_expiry ON demo_accounts(expires_at);
 CREATE TABLE IF NOT EXISTS listings (
   id text PRIMARY KEY,
   seller_id text NOT NULL REFERENCES accounts(id),

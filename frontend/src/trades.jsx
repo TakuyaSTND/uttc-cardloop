@@ -82,9 +82,9 @@ function CapturePreview({ photo, sampleArt, targetCorner = false }) {
   );
 }
 
-export function Estimate({ token, settings, next }) {
-  const [code, setCode] = useState("other");
-  const [sample, setSample] = useState(false);
+export function Estimate({ token, settings, next, demo = false }) {
+  const [code, setCode] = useState(demo ? "aurora" : "other");
+  const [sample, setSample] = useState(demo);
   const [photo, setPhoto] = useState("");
   const [extraPhoto, setExtraPhoto] = useState("");
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -94,6 +94,7 @@ export function Estimate({ token, settings, next }) {
   const sampleArt = code === "other" ? "grove" : code;
   const result = estimate?.result;
   const step = !result ? 0 : result.route === "more_photo" ? 1 : 2;
+  const steps = demo ? ["サンプル写真", "写真を確認", "査定結果"] : ["表面を撮る", "写真を確認", "申込み"];
 
   useEffect(() => {
     if (!estimate) return;
@@ -157,7 +158,7 @@ export function Estimate({ token, settings, next }) {
         backLabel={next ? "購入手続きへ" : "下取り一覧へ"}
       />
       <ol className="capture-progress" aria-label="写真査定の進み具合">
-        {["表面を撮る", "写真を確認", "申込み"].map((label, index) => (
+        {steps.map((label, index) => (
           <li
             key={label}
             className={index <= step ? "reached" : ""}
@@ -173,7 +174,7 @@ export function Estimate({ token, settings, next }) {
           <h2>カードの写真</h2>
           {sample && <span className="pill">サンプル</span>}
         </div>
-        <div className="capture-switch" aria-label="写真の選び方">
+        {demo ? <Note>デモではサンプル写真の査定を試せます。</Note> : <div className="capture-switch" aria-label="写真の選び方">
           <Button
             variant={sample ? "secondary" : ""}
             aria-pressed={!sample}
@@ -190,7 +191,7 @@ export function Estimate({ token, settings, next }) {
           >
             サンプル写真で試す
           </Button>
-        </div>
+        </div>}
         {sample ? (
           <Field label="サンプルカード">
             <select
@@ -293,22 +294,25 @@ export function Estimate({ token, settings, next }) {
                   {yen(estimate.range[0])} 〜 {yen(estimate.range[1])}
                 </p>
               </div>
-              <Note>
+              {!demo && <><Note>
                 発送・検品後に運営が最終額を提示します。同意すると購入残高が付きます。
               </Note>
               <Button onClick={submitTrade} disabled={action.pending}>
                 下取りを申し込む
-              </Button>
+              </Button></>}
             </>
           )}
           {result.route === "operator_review" && (
             <>
-              <Note>
+              <Note>{demo
+                ? "このサンプルは価格の根拠が足りず、通常の下取りでは運営確認に進むケースです。"
+                : <>
                 写真だけでは価格の根拠を確かめられないため、発送前に運営が確認します。
+                </>}
               </Note>
-              <Button onClick={submitTrade} disabled={action.pending}>
+              {!demo && <Button onClick={submitTrade} disabled={action.pending}>
                 運営確認を申し込む
-              </Button>
+              </Button>}
             </>
           )}
           {result.route !== "more_photo" && extraPhoto && (

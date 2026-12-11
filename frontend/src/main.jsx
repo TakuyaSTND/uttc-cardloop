@@ -62,6 +62,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(Boolean(token));
   const [authError, setAuthError] = useState('');
   const settings = useLoad(() => api('/config'), []);
+  const authOptions = { demoLogin: settings.value?.demoLogin, loading: settings.pending };
   const [path, search] = route.split('?');
   const params = new URLSearchParams(search);
   const candidate = params.get('next') || '/';
@@ -126,11 +127,15 @@ function App() {
     if (apiPending && page && !(page === 'listings' && id && !action)) return <PageTitle title="公開APIの接続待ち">登録・出品・購入・下取りは、APIのデプロイ後に利用できます。</PageTitle>;
     if (authLoading && isProtected) return <p role="status">ログインを確認中…</p>;
     if (authError && isProtected) return <Note error>{authError + ' ページを再読み込みしてください。'}</Note>;
-    if (!user && isProtected) return <Authentication key="protected" mode="login" next={route} signIn={signIn} />;
+    if (!user && isProtected) return <Authentication key="protected" mode="login" next={route} signIn={signIn} {...authOptions} />;
     const authNext = candidate.startsWith('/') && !candidate.startsWith('//') ? candidate : '/';
     const nextId = /^[a-zA-Z0-9-]{1,80}$/.test(candidate) ? candidate : '';
     const common = { token, user, refreshUser };
-    if (page === 'login' || page === 'register') return <Authentication key={page} mode={page} next={authNext} signIn={signIn} />;
+    if (page === 'login' || page === 'register') return <Authentication key={page} mode={page} next={authNext} signIn={signIn} {...authOptions} />;
+    if (user?.demo && (page === 'sell' || action === 'checkout' || action === 'dm')) return <section className="narrow stack">
+      <Note>デモで利用できるのはサンプル査定です。</Note>
+      <LinkButton href="/trades/new">トレカのサンプル査定へ</LinkButton>
+    </section>;
     if (page === 'listings' && id && action === 'checkout') return <Checkout key={route} id={id} {...common} />;
     if (page === 'listings' && id && action === 'dm' && buyer) return <Conversation key={route} id={id} buyer={buyer} {...common} />;
     if (page === 'listings' && id) return <Listing key={route} id={id} user={user} />;
@@ -141,7 +146,7 @@ function App() {
       ? <Pending load={settings}>{value => <TradeList key={route} {...common} operator selectedId={id} settings={value} />}</Pending>
       : <Note error>運営アカウントでログインしてください。</Note>;
     if (page === 'trades') return <Pending load={settings}>{value => id === 'new'
-      ? <Estimate key={route} token={token} settings={value} next={nextId} />
+      ? <Estimate key={route} token={token} settings={value} next={nextId} demo={user.demo} />
       : <TradeList key={route} {...common} settings={value} next={nextId} />}</Pending>;
     return <Market />;
   }
@@ -170,7 +175,7 @@ function App() {
           : <LinkButton href="/login" variant="ghost">ログイン</LinkButton>}
         {user?.role === 'operator'
           ? <LinkButton href="/operations" variant="secondary">運営画面</LinkButton>
-          : <LinkButton href="/sell">出品する</LinkButton>}
+          : !user?.demo && <LinkButton href="/sell">出品する</LinkButton>}
       </div>
     </div></header>
     <main id="content" tabIndex="-1" className={'page' + (detailView ? ' detail-page' : '')}>{show()}</main>

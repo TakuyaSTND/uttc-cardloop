@@ -35,6 +35,46 @@ async function request(token, estimateId) {
   return (await post('/trades', { estimateId }, token, 201)).id;
 }
 
+test('public demo logins create isolated, sample-only accounts', async () => {
+  const { demoLogin } = await get('/config');
+  await post('/register', { ...demoLogin, name: '試験登録' }, '', 409);
+  await post('/login', { ...demoLogin, password: 'incorrect-sample-password' }, '', 401);
+  const first = await post('/login', demoLogin);
+  const second = await post('/login', demoLogin);
+  try {
+    assert.notEqual(first.user.id, second.user.id);
+    assert.notEqual(first.token, second.token);
+    for (const session of [first, second]) {
+      const profile = await get('/me', session.token);
+      assert.equal(profile.id, session.user.id);
+      assert.equal(profile.role, 'member');
+      assert.equal(profile.demo, true);
+      assert.equal(profile.balance, 0);
+    }
+    const initial = await draft(first.token, 'aurora', { sampleCloseup: false });
+    assert.equal(initial.result.route, 'more_photo');
+    const estimate = await draft(first.token, 'aurora');
+    assert.equal(estimate.result.mode, 'demo');
+    assert.equal(estimate.result.route, 'estimate');
+    assert.equal(estimate.id, '');
+    for (const path of ['/trades', '/inbox', '/orders']) {
+      assert.deepEqual(await get(path, second.token), []);
+    }
+    await post('/estimates', { code: 'aurora', sample: true, photo: image }, first.token, 403);
+    await post('/trades', { estimateId: estimate.id }, first.token, 403);
+    await post('/listings', {}, first.token, 403);
+    await post('/listings/sample-pouch/buy', {}, first.token, 403);
+    await post('/listings/sample-pouch/dm/' + first.user.id, {}, first.token, 403);
+    await get('/operations/trades', first.token, 403);
+  } finally {
+    await post('/logout', {}, first.token, 204);
+    assert.equal((await get('/me', second.token)).id, second.user.id);
+    await post('/logout', {}, second.token, 204);
+  }
+  await get('/me', first.token, 401);
+  await get('/me', second.token, 401);
+});
+
 test('Cardloop API acceptance', async t => {
   const seller = await register('seller');
   const buyer = await register('buyer');

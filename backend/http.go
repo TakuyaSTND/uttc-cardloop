@@ -30,7 +30,13 @@ type account struct {
 	Name    string `json:"name"`
 	Role    string `json:"role"`
 	Balance int    `json:"balance"`
+	Demo    bool   `json:"demo,omitempty"`
 }
+
+// These public demo values only start a temporary, sample-only account.
+const demoEmail = "demo@try.cardloop.invalid"
+const demoPassword = "cardloop-sample-only"
+
 type problem struct {
 	status  int
 	message string
@@ -188,13 +194,22 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 		if !ok || len(token) != 64 {
 			return rejected(401, "ログインしてください。")
 		}
-		err := a.db.QueryRowContext(r.Context(), `SELECT a.id,a.name,a.role,a.balance FROM sessions s
-    JOIN accounts a ON a.id=s.account_id WHERE s.hash=$1 AND s.expires_at>now()`, tokenHash(token)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance)
+		err := a.db.QueryRowContext(r.Context(), `SELECT a.id,a.name,a.role,a.balance,false FROM sessions s
+    JOIN accounts a ON a.id=s.account_id WHERE s.hash=$1 AND s.expires_at>now()
+    UNION ALL SELECT id,'デモユーザー','member',0,true FROM demo_accounts WHERE session_hash=$1 AND expires_at>now()`,
+			tokenHash(token)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &u.Demo)
 		if errors.Is(err, sql.ErrNoRows) {
 			return rejected(401, "ログインしてください。")
 		}
 		if err != nil {
 			return err
+		}
+		if u.Demo {
+			switch r.Pattern {
+			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "POST /api/estimates", "POST /api/logout":
+			default:
+				return rejected(403, "デモではサンプル写真の査定を試せます。")
+			}
 		}
 		return handler(w, r, u)
 	})
@@ -205,6 +220,10 @@ func (a *app) issueSession(w http.ResponseWriter, r *http.Request, u account, st
 	if _, err := a.db.ExecContext(r.Context(), "INSERT INTO sessions(hash,account_id) VALUES($1,$2)", tokenHash(token), u.ID); err != nil {
 		return err
 	}
+	return writeSession(w, status, u, token)
+}
+
+func writeSession(w http.ResponseWriter, status int, u account, token string) error {
 	return jsonResponse(w, status, struct {
 		User  account `json:"user"`
 		Token string  `json:"token"`
@@ -219,6 +238,9 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) error {
 	email, name := normalizedEmail(data.Email), field(data.Name, 40)
 	if email == "" || name == "" || utf8.RuneCountInString(data.Password) < 8 || len(data.Password) > 512 {
 		return rejected(400, "表示名、メールアドレス、8文字以上のパスワードを入力してください。")
+	}
+	if email == demoEmail {
+		return rejected(409, "このメールアドレスはデモ専用です。")
 	}
 	var u account
 	err := a.db.QueryRowContext(r.Context(), `INSERT INTO accounts(id,email,name,password) VALUES($1,$2,$3,$4)
@@ -237,9 +259,13 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) error {
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
+	email := normalizedEmail(data.Email)
+	if email == demoEmail && data.Password == demoPassword {
+		return a.startDemo(w, r)
+	}
 	var u account
 	var record string
-	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,role,balance,password FROM accounts WHERE email=$1", normalizedEmail(data.Email)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &record)
+	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,role,balance,password FROM accounts WHERE email=$1", email).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &record)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -249,9 +275,23 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) error {
 	return a.issueSession(w, r, u, 200)
 }
 
-func (a *app) logout(w http.ResponseWriter, r *http.Request, _ account) error {
+func (a *app) startDemo(w http.ResponseWriter, r *http.Request) error {
+	u := account{ID: "demo-" + newToken(), Name: "デモユーザー", Role: "member", Demo: true}
+	token := newToken()
+	if _, err := a.db.ExecContext(r.Context(), `WITH expired AS (DELETE FROM demo_accounts WHERE expires_at<=now())
+    INSERT INTO demo_accounts(id,session_hash) VALUES ($1,$2)`, u.ID, tokenHash(token)); err != nil {
+		return err
+	}
+	return writeSession(w, 200, u, token)
+}
+
+func (a *app) logout(w http.ResponseWriter, r *http.Request, u account) error {
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM sessions WHERE hash=$1", tokenHash(token)); err != nil {
+	query := "DELETE FROM sessions WHERE hash=$1"
+	if u.Demo {
+		query = "DELETE FROM demo_accounts WHERE session_hash=$1"
+	}
+	if _, err := a.db.ExecContext(r.Context(), query, tokenHash(token)); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -272,5 +312,8 @@ func (a *app) geminiMode() string {
 }
 
 func (a *app) config(w http.ResponseWriter, r *http.Request) error {
-	return jsonResponse(w, 200, map[string]any{"catalog": catalog, "conditions": conditions, "limit": paymentLimit, "gemini": a.ai != nil, "geminiMode": a.geminiMode()})
+	return jsonResponse(w, 200, map[string]any{
+		"catalog": catalog, "conditions": conditions, "limit": paymentLimit, "gemini": a.ai != nil, "geminiMode": a.geminiMode(),
+		"demoLogin": map[string]string{"email": demoEmail, "password": demoPassword},
+	})
 }
