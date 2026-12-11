@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle,
   yen, jump, listingPath, dmPath, tstamp } from './shared';
 import { Market, Authentication, Sell, Listing, Checkout, Account } from './market';
-import { Estimate, TradeList } from './trades';
+import { TradeList } from './trades';
+import { Appraisal, SavedAppraisals } from './assessment';
 import '../style.css';
 
 const authKey = 'cardloop-session';
@@ -68,7 +69,7 @@ function App() {
   const candidate = params.get('next') || '/';
   const pieces = path.split('/').slice(1);
   const [page, id, action, buyer] = pieces;
-  const isProtected = ['sell', 'account', 'trades', 'inbox', 'operations'].includes(page) || ['checkout', 'dm'].includes(action);
+  const isProtected = ['sell', 'account', 'trades', 'inbox', 'operations', 'demo-operations'].includes(page) || ['checkout', 'dm'].includes(action);
 
   useEffect(() => {
     const update = () => {
@@ -132,11 +133,11 @@ function App() {
     const nextId = /^[a-zA-Z0-9-]{1,80}$/.test(candidate) ? candidate : '';
     const common = { token, user, refreshUser };
     if (page === 'login' || page === 'register') return <Authentication key={page} mode={page} next={authNext} signIn={signIn} {...authOptions} />;
-    if (user?.demo && (page === 'sell' || action === 'checkout' || action === 'dm')) return <section className="narrow stack">
-      <Note>デモで利用できるのはサンプル査定です。</Note>
+    if (user?.demo && (page === 'sell' || action === 'dm')) return <section className="narrow stack">
+      <Note>デモではサンプル査定と購入を体験できます。</Note>
       <LinkButton href="/trades/new">トレカのサンプル査定へ</LinkButton>
     </section>;
-    if (page === 'listings' && id && action === 'checkout') return <Checkout key={route} id={id} {...common} />;
+    if (page === 'listings' && id && action === 'checkout') return <Checkout key={route} id={id} preferredMethod={params.get('method')} {...common} />;
     if (page === 'listings' && id && action === 'dm' && buyer) return <Conversation key={route} id={id} buyer={buyer} {...common} />;
     if (page === 'listings' && id) return <Listing key={route} id={id} user={user} />;
     if (page === 'inbox') return <Inbox token={token} />;
@@ -145,13 +146,18 @@ function App() {
     if (page === 'operations') return user.role === 'operator'
       ? <Pending load={settings}>{value => <TradeList key={route} {...common} operator selectedId={id} settings={value} />}</Pending>
       : <Note error>運営アカウントでログインしてください。</Note>;
-    if (page === 'trades') return <Pending load={settings}>{value => id === 'new'
-      ? <Estimate key={route} token={token} settings={value} next={nextId} demo={user.demo} />
-      : <TradeList key={route} {...common} settings={value} next={nextId} />}</Pending>;
+    if (page === 'demo-operations') return user.demo
+      ? <Pending load={settings}>{value => <TradeList key={route} {...common} operator selectedId={id} settings={value} next={nextId} />}</Pending>
+      : <Note error>デモアカウントでログインしてください。</Note>;
+    if (page === 'trades') return <Pending load={settings}>{value => {
+      if (id === 'new') return <Appraisal key={route} {...common} settings={value} next={nextId} />;
+      if (id === 'saved') return <SavedAppraisals key={route} token={token} settings={value} next={nextId} />;
+      return <TradeList key={route} {...common} settings={value} next={nextId} />;
+    }}</Pending>;
     return <Market />;
   }
 
-  const navigation = page === 'trades' || page === 'operations' ? 'trades'
+  const navigation = ['trades', 'operations', 'demo-operations'].includes(page) ? 'trades'
     : page === 'inbox' || action === 'dm' ? 'inbox'
     : ['account', 'login', 'register'].includes(page) ? 'account' : 'market';
   const detailView = page === 'listings' && id && !action;

@@ -35,7 +35,7 @@ async function request(token, estimateId) {
   return (await post('/trades', { estimateId }, token, 201)).id;
 }
 
-test('public demo logins create isolated, sample-only accounts', async () => {
+test('public demo completes an isolated appraisal, trade and checkout', async () => {
   const { demoLogin } = await get('/config');
   await post('/register', { ...demoLogin, name: '試験登録' }, '', 409);
   await post('/login', { ...demoLogin, password: 'incorrect-sample-password' }, '', 401);
@@ -51,21 +51,58 @@ test('public demo logins create isolated, sample-only accounts', async () => {
       assert.equal(profile.demo, true);
       assert.equal(profile.balance, 0);
     }
+    const detected = await post('/cards/detect', { sample: true }, first.token);
+    assert.equal(detected.mode, 'demo');
+    assert.ok(detected.cards.length >= 2);
+    assert.notEqual(detected.cards[0].left, detected.cards[1].left);
+    await post('/cards/detect', { photo: image }, first.token, 403);
     const initial = await draft(first.token, 'aurora', { sampleCloseup: false });
     assert.equal(initial.result.route, 'more_photo');
-    const estimate = await draft(first.token, 'aurora');
+    const saveKey = randomUUID();
+    const sample = { saveKey, sourceListing: 'sample-aurora' };
+    const estimate = await draft(first.token, 'aurora', sample);
     assert.equal(estimate.result.mode, 'demo');
     assert.equal(estimate.result.route, 'estimate');
-    assert.equal(estimate.id, '');
-    for (const path of ['/trades', '/inbox', '/orders']) {
+    assert.ok(estimate.id);
+    assert.equal((await draft(first.token, 'aurora', sample)).id, estimate.id);
+    assert.equal((await get('/estimates', first.token)).length, 1);
+    const replacement = await draft(first.token, 'aurora', { replaceID: estimate.id });
+    assert.equal(replacement.id, estimate.id);
+    for (const path of ['/trades', '/inbox', '/orders', '/estimates']) {
       assert.deepEqual(await get(path, second.token), []);
     }
     await post('/estimates', { code: 'aurora', sample: true, photo: image }, first.token, 403);
-    await post('/trades', { estimateId: estimate.id }, first.token, 403);
     await post('/listings', {}, first.token, 403);
-    await post('/listings/sample-pouch/buy', {}, first.token, 403);
     await post('/listings/sample-pouch/dm/' + first.user.id, {}, first.token, 403);
     await get('/operations/trades', first.token, 403);
+    const id = await request(first.token, estimate.id);
+    await post('/trades', { estimateId: id }, second.token, 404);
+    assert.equal(await request(first.token, id), id);
+    await update(first.token, id, 'ship');
+    await update(first.token, id, 'receive');
+    await update(first.token, id, 'offer', 4000);
+    await Promise.all([update(first.token, id, 'accept', 4000), update(first.token, id, 'accept', 4000)]);
+    assert.equal(await balance(first.token), 4000);
+    assert.equal(await balance(second.token), 0);
+    assert.equal((await get('/trades', first.token))[0].source_listing, 'sample-aurora');
+    await update(second.token, id, 'accept', 4000, 404);
+
+    const sale = await get('/listings/sample-aurora');
+    const buy = { method: 'balance', credit: 4000, payment: 8000 };
+    const orders = await Promise.all([post('/listings/sample-aurora/buy', buy, first.token), post('/listings/sample-aurora/buy', buy, first.token)]);
+    assert.deepEqual(orders[0], orders[1]);
+    assert.equal(await balance(first.token), 0);
+    assert.equal((await get('/orders', first.token)).length, 1);
+    assert.deepEqual(await get('/orders', second.token), []);
+    assert.equal((await get('/listings/sample-aurora')).sold, sale.sold);
+
+    const declined = await draft(first.token, 'tidal');
+    const declinedID = await request(first.token, declined.id);
+    await update(first.token, declinedID, 'ship');
+    await update(first.token, declinedID, 'receive');
+    await update(first.token, declinedID, 'offer', 3000);
+    assert.equal((await update(first.token, declinedID, 'decline')).status, 'returned');
+    assert.equal(await balance(first.token), 0);
   } finally {
     await post('/logout', {}, first.token, 204);
     assert.equal((await get('/me', second.token)).id, second.user.id);
@@ -230,6 +267,27 @@ test('Cardloop API acceptance', async t => {
     assert.equal((await get('/listings/' + over)).sold, false);
     const edge = await list('不足額10,000円', 14000);
     assert.equal((await post('/listings/' + edge + '/buy', { credit: 4000, payment: 10000 }, buyerToken)).payment, 10000);
+    assert.equal(await balance(buyerToken), 0);
+  });
+
+  await t.test('explicit full card payment works above 10,000 yen and preserves an existing balance', async () => {
+    const cardPay = { method: 'card', credit: 0, payment: 12000 };
+    const first = await list('全額カード・残高なし', 12000);
+    assert.equal((await post('/listings/' + first + '/buy', cardPay, buyerToken)).method, 'card');
+    assert.equal(await balance(buyerToken), 0);
+    const trade = await request(buyerToken, (await draft(buyerToken, 'aurora')).id);
+    await update(buyerToken, trade, 'ship');
+    await update(operatorToken, trade, 'receive');
+    await update(operatorToken, trade, 'offer', 4000);
+    await update(buyerToken, trade, 'accept', 4000);
+    const second = await list('全額カード・残高あり', 12000);
+    const receipt = await post('/listings/' + second + '/buy', cardPay, buyerToken);
+    assert.equal(receipt.credit, 0);
+    assert.equal(receipt.payment, 12000);
+    assert.equal(await balance(buyerToken), 4000);
+    const third = await list('残高併用', 12000);
+    const combined = await post('/listings/' + third + '/buy', { method: 'balance', credit: 4000, payment: 8000 }, buyerToken);
+    assert.equal(combined.method, 'balance');
     assert.equal(await balance(buyerToken), 0);
   });
 });

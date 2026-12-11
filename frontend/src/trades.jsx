@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   useLoad,
@@ -11,20 +11,11 @@ import {
   Field,
   Art,
   yen,
-  jump,
   tradePaths,
   checkoutPath,
-  photoData,
-  PhotoChoice,
   tstamp,
 } from "./shared";
 
-const modes = {
-  demo: "サンプル写真による再現",
-  "gemini-vertex": "Gemini Enterprise Agent Platform の写真所見",
-  "gemini-api": "Gemini Developer API の写真所見",
-  manual: "運営による確認",
-};
 const statusNames = {
   review: "発送前の運営確認待ち",
   requested: "発送待ち",
@@ -60,278 +51,6 @@ const steps = [
   ["offered", "最終額の提示"],
   ["completed", "同意・残高付与"],
 ];
-
-function CapturePreview({ photo, sampleArt, targetCorner = false }) {
-  return (
-    <div
-      className={
-        "capture-preview" + (!photo && !sampleArt ? " empty-capture" : "")
-      }
-    >
-      {photo ? (
-        <img src={photo} alt="査定に使用する表面写真" />
-      ) : sampleArt ? (
-        <Art art={sampleArt} title="査定用のサンプルカード" />
-      ) : (
-        <div className="capture-outline" aria-hidden="true">
-          <span className="ui-icon i-camera" />
-        </div>
-      )}
-      {targetCorner && <span className="capture-target" aria-hidden="true" />}
-    </div>
-  );
-}
-
-export function Estimate({ token, settings, next, demo = false }) {
-  const [code, setCode] = useState(demo ? "aurora" : "other");
-  const [sample, setSample] = useState(demo);
-  const [photo, setPhoto] = useState("");
-  const [extraPhoto, setExtraPhoto] = useState("");
-  const [photoBusy, setPhotoBusy] = useState(false);
-  const [estimate, setEstimate] = useState(null);
-  const resultRef = useRef(null);
-  const action = useAction();
-  const sampleArt = code === "other" ? "grove" : code;
-  const result = estimate?.result;
-  const step = !result ? 0 : result.route === "more_photo" ? 1 : 2;
-  const steps = demo ? ["サンプル写真", "写真を確認", "査定結果"] : ["表面を撮る", "写真を確認", "申込み"];
-
-  useEffect(() => {
-    if (!estimate) return;
-    resultRef.current?.focus({ preventScroll: true });
-    resultRef.current?.scrollIntoView({ block: "nearest" });
-  }, [estimate]);
-
-  function choosePhoto(file, extra) {
-    if (!file) return;
-    setPhotoBusy(true);
-    action.run(async () => {
-      try {
-        const data = await photoData(file);
-        if (extra) setExtraPhoto(data);
-        else {
-          setSample(false);
-          setPhoto(data);
-          setExtraPhoto("");
-          setEstimate(null);
-        }
-      } finally {
-        setPhotoBusy(false);
-      }
-    });
-  }
-  function selectMode(asSample) {
-    if (asSample === sample) return;
-    setSample(asSample);
-    setPhoto("");
-    setExtraPhoto("");
-    setEstimate(null);
-    setCode(asSample ? "aurora" : "other");
-  }
-  function assess(sampleCloseup = false) {
-    action.run(async () => {
-      setEstimate(
-        await api("/estimates", {
-          token,
-          method: "POST",
-          data: { code, photo, extraPhoto, sample, sampleCloseup },
-        }),
-      );
-    });
-  }
-  function submitTrade() {
-    action.run(async () => {
-      await api("/trades", {
-        token,
-        method: "POST",
-        data: { estimateId: estimate.id },
-      });
-      jump("/trades" + tradePaths(next));
-    });
-  }
-  const blocked = action.pending || photoBusy;
-  return (
-    <section className="narrow stack trade-flow">
-      <PageTitle
-        title="カードを写真査定"
-        back={next ? checkoutPath(next) : "/trades"}
-        backLabel={next ? "購入手続きへ" : "下取り一覧へ"}
-      />
-      <ol className="capture-progress" aria-label="写真査定の進み具合">
-        {steps.map((label, index) => (
-          <li
-            key={label}
-            className={index <= step ? "reached" : ""}
-            aria-current={step === index ? "step" : undefined}
-          >
-            <span>{index + 1}</span>
-            {label}
-          </li>
-        ))}
-      </ol>
-      <section className="panel stack trade-capture">
-        <div className="line">
-          <h2>カードの写真</h2>
-          {sample && <span className="pill">サンプル</span>}
-        </div>
-        {demo ? <Note>デモではサンプル写真の査定を試せます。</Note> : <div className="capture-switch" aria-label="写真の選び方">
-          <Button
-            variant={sample ? "secondary" : ""}
-            aria-pressed={!sample}
-            onClick={() => selectMode(false)}
-            disabled={blocked}
-          >
-            写真を撮る・選ぶ
-          </Button>
-          <Button
-            variant={sample ? "" : "secondary"}
-            aria-pressed={sample}
-            onClick={() => selectMode(true)}
-            disabled={blocked}
-          >
-            サンプル写真で試す
-          </Button>
-        </div>}
-        {sample ? (
-          <Field label="サンプルカード">
-            <select
-              value={code}
-              disabled={blocked}
-              onChange={(event) => {
-                setCode(event.target.value);
-                setEstimate(null);
-              }}
-            >
-              {Object.entries(settings.catalog).map(([value, entry]) => (
-                <option key={value} value={value}>
-                  {entry.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        ) : null}
-        <CapturePreview
-          photo={photo}
-          sampleArt={sample ? sampleArt : ""}
-          targetCorner={sample && result?.route === "more_photo"}
-        />
-        {!sample && (
-          <PhotoChoice
-            label="カードの表面"
-            hint="カード名・番号と四隅が、反射せず写るように撮影してください。"
-            disabled={blocked}
-            onChoose={(file) => choosePhoto(file, false)}
-          />
-        )}
-        {!sample && settings.gemini && (
-          <small>
-            写真を設定済みのGoogle Geminiへ送信し、所見を取得します。
-          </small>
-        )}
-        {photoBusy && <p role="status">プレビューを準備中…</p>}
-        {!result && (
-          <Button
-            onClick={() => assess()}
-            disabled={blocked || (!sample && !photo)}
-          >
-            {action.pending ? "写真を確認中…" : "写真を確認する"}
-          </Button>
-        )}
-      </section>
-      {result && (
-        <section
-          className="panel stack trade-result"
-          ref={resultRef}
-          tabIndex={-1}
-          aria-live="polite"
-        >
-          <div className="line">
-            <h2>
-              {result.route === "more_photo"
-                ? "次に撮る写真"
-                : result.route === "estimate"
-                  ? "写真による概算"
-                  : "発送前の運営確認"}
-            </h2>
-            <span className="pill">{modes[result.mode]}</span>
-          </div>
-          {result.route === "more_photo" && (
-            <>
-              <p className="capture-guide">{result.nextPhoto}</p>
-              {sample ? (
-                <Button onClick={() => assess(true)} disabled={blocked}>
-                  サンプルの追加写真を使う
-                </Button>
-              ) : (
-                <>
-                  <PhotoChoice
-                    label="追加写真"
-                    disabled={blocked}
-                    onChoose={(file) => choosePhoto(file, true)}
-                  />
-                  {extraPhoto && (
-                    <img
-                      className="photo-preview"
-                      src={extraPhoto}
-                      alt="査定に使用する追加写真"
-                    />
-                  )}
-                  <Button
-                    onClick={() => assess()}
-                    disabled={!extraPhoto || blocked}
-                  >
-                    {action.pending ? "写真を確認中…" : "追加写真を確認する"}
-                  </Button>
-                </>
-              )}
-            </>
-          )}
-          {result.route === "estimate" && (
-            <>
-              <div className="estimate-amount">
-                <small>概算額・デモ用価格表</small>
-                <p className="amount">
-                  {yen(estimate.range[0])} 〜 {yen(estimate.range[1])}
-                </p>
-              </div>
-              {!demo && <><Note>
-                発送・検品後に運営が最終額を提示します。同意すると購入残高が付きます。
-              </Note>
-              <Button onClick={submitTrade} disabled={action.pending}>
-                下取りを申し込む
-              </Button></>}
-            </>
-          )}
-          {result.route === "operator_review" && (
-            <>
-              <Note>{demo
-                ? "このサンプルは価格の根拠が足りず、通常の下取りでは運営確認に進むケースです。"
-                : <>
-                写真だけでは価格の根拠を確かめられないため、発送前に運営が確認します。
-                </>}
-              </Note>
-              {!demo && <Button onClick={submitTrade} disabled={action.pending}>
-                運営確認を申し込む
-              </Button>}
-            </>
-          )}
-          {result.route !== "more_photo" && extraPhoto && (
-            <figure className="assessment-evidence">
-              <img className="photo-preview" src={extraPhoto} alt="確認に使った追加写真" />
-              <figcaption>確認に使った追加写真</figcaption>
-            </figure>
-          )}
-          <div className="photo-findings">
-            <h3>写真で確認できたこと</h3>
-            <p>{result.features}</p>
-            {result.condition && <p>{result.condition}</p>}
-          </div>
-        </section>
-      )}
-      <Note error>{action.error}</Note>
-    </section>
-  );
-}
 
 function ProtectedPhoto({ trade, token, extra = false }) {
   const [image, setImage] = useState("");
@@ -371,7 +90,7 @@ function ProtectedPhoto({ trade, token, extra = false }) {
   );
 }
 
-function TradeCard({ item, settings, token, refresh, operator }) {
+function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
   const action = useAction();
   const index = steps.findIndex(([step]) => step === item.status);
   const entry = settings.catalog[item.catalog_code];
@@ -406,6 +125,10 @@ function TradeCard({ item, settings, token, refresh, operator }) {
         </div>
         <span className="pill">{statusNames[item.status]}</span>
       </div>
+      {demo && !operator && ['review', 'shipped', 'received'].includes(item.status) &&
+        <LinkButton variant="secondary" href={'/demo-operations/' + encodeURIComponent(item.id) + tradePaths(item.source_listing || next)}>デモ運営で検品する</LinkButton>}
+      {!operator && item.status === 'completed' && (item.source_listing || next) &&
+        <LinkButton href={checkoutPath(item.source_listing || next) + '?method=balance'}>購入手続きに戻る</LinkButton>}
       <div className="next-action">
         <strong>
           {["completed", "returned", "cancelled"].includes(item.status)
@@ -572,7 +295,7 @@ function TradeCard({ item, settings, token, refresh, operator }) {
   );
 }
 
-function OperationQueue({ items, settings }) {
+function OperationQueue({ items, settings, demo }) {
   const closed = ["completed", "returned", "cancelled"];
   const sorted = [...items].sort(
     (a, b) =>
@@ -593,7 +316,7 @@ function OperationQueue({ items, settings }) {
           </div>
           <LinkButton
             variant="secondary"
-            href={"/operations/" + encodeURIComponent(item.id)}
+            href={(demo ? "/demo-operations/" : "/operations/") + encodeURIComponent(item.id) + tradePaths(item.source_listing)}
           >
             案件を開く
           </LinkButton>
@@ -612,14 +335,15 @@ export function TradeList({
   selectedId,
   refreshUser,
 }) {
-  const path = operator ? "/operations/trades" : "/trades";
+  const demo = Boolean(user.demo);
+  const path = operator && !demo ? "/operations/trades" : "/trades";
   const load = useLoad(() => api(path, { token }), [path, token]);
   const reload = useAction();
   async function refresh() {
     load.refresh();
     await refreshUser();
   }
-  const title = operator
+  const title = operator && demo ? "デモ運営の下取り確認" : operator
     ? selectedId
       ? "下取り案件の詳細"
       : "運営の下取り確認"
@@ -628,10 +352,10 @@ export function TradeList({
     <section className={(operator ? "operations-layout" : "narrow") + " stack"}>
       <PageTitle
         title={title}
-        back={operator && selectedId ? "/operations" : undefined}
-        backLabel="運営の案件一覧へ"
+        back={operator && demo ? "/trades" + tradePaths(next) : operator && selectedId ? "/operations" : undefined}
+        backLabel={demo ? "利用者の下取りへ戻る" : "運営の案件一覧へ"}
       >
-        {operator
+        {operator && demo ? "ここでの受取・検品・最終額はこのデモセッションにだけ記録されます。" : operator
           ? selectedId
             ? undefined
             : "写真の確認、受取・検品、最終額の提示を行います。"
@@ -649,8 +373,9 @@ export function TradeList({
         </div>
       )}
       <div className="line">
+        {!operator && <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定</LinkButton>}
         {next && !operator && (
-          <LinkButton variant="secondary" href={checkoutPath(next)}>
+          <LinkButton variant="secondary" href={checkoutPath(next) + '?method=balance'}>
             購入手続きに戻る
           </LinkButton>
         )}
@@ -670,7 +395,7 @@ export function TradeList({
             return item ? (
               <TradeCard
                 key={item.id}
-                {...{ item, settings, token, refresh, operator }}
+                {...{ item, settings, token, refresh, operator, demo, next }}
               />
             ) : (
               <p className="empty">この下取り案件は表示できません。</p>
@@ -685,13 +410,13 @@ export function TradeList({
               </p>
             );
           if (operator)
-            return <OperationQueue items={items} settings={settings} />;
+            return <OperationQueue items={items} settings={settings} demo={demo} />;
           return (
             <div className="trade-list">
               {items.map((item) => (
                 <TradeCard
                   key={item.id}
-                  {...{ item, settings, token, refresh, operator }}
+                  {...{ item, settings, token, refresh, operator, demo, next }}
                 />
               ))}
             </div>

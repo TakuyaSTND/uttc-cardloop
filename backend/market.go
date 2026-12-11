@@ -144,13 +144,14 @@ type order struct {
 	BuyerID   string    `json:"buyer_id"`
 	Credit    int       `json:"credit"`
 	Payment   int       `json:"payment"`
+	Method    string    `json:"method"`
 	Created   time.Time `json:"created_at"`
 	Title     string    `json:"title,omitempty"`
 }
 
 func readOrder(row scanner) (order, error) {
 	var o order
-	err := row.Scan(&o.ListingID, &o.BuyerID, &o.Credit, &o.Payment, &o.Created, &o.Title)
+	err := row.Scan(&o.ListingID, &o.BuyerID, &o.Credit, &o.Payment, &o.Method, &o.Created, &o.Title)
 	return o, err
 }
 func inTransaction[T any](ctx context.Context, db *sql.DB, work func(*sql.Tx) (T, error)) (T, error) {
@@ -170,12 +171,41 @@ func inTransaction[T any](ctx context.Context, db *sql.DB, work func(*sql.Tx) (T
 	return value, nil
 }
 
+type checkoutInput struct {
+	Credit, Payment *int
+	Method          string
+}
+
+func (data checkoutInput) amounts(price, balance int) (int, int, error) {
+	credit := 0
+	if data.Method == "balance" {
+		credit = min(balance, price)
+		if price-credit > paymentLimit {
+			return 0, 0, rejected(409, "残高を充当した後の不足額が10,000円を超えています。")
+		}
+	}
+	payment := price - credit
+	if data.Credit == nil || data.Payment == nil || *data.Credit != credit || *data.Payment != payment {
+		return 0, 0, rejected(409, "購入内訳が更新されました。金額を確認してから購入してください。")
+	}
+	return credit, payment, nil
+}
+
 func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
-	var data struct{ Credit, Payment *int }
+	var data checkoutInput
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
+	if data.Method == "" {
+		data.Method = "balance"
+	}
+	if data.Method != "card" && data.Method != "balance" {
+		return rejected(400, "支払い方法を選んでください。")
+	}
 	ctx, id := r.Context(), r.PathValue("id")
+	if u.Demo {
+		return a.buyDemo(w, r, u, id, data)
+	}
 	receipt, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (order, error) {
 		var price int
 		var seller, title string
@@ -189,7 +219,7 @@ func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
 		if seller == u.ID {
 			return order{}, rejected(403, "自分の出品は購入できません。")
 		}
-		receipt, err := readOrder(tx.QueryRowContext(ctx, "SELECT listing_id,buyer_id,credit,payment,created_at,$2::text FROM orders WHERE listing_id=$1", id, title))
+		receipt, err := readOrder(tx.QueryRowContext(ctx, "SELECT listing_id,buyer_id,credit,payment,method,created_at,$2::text FROM orders WHERE listing_id=$1", id, title))
 		if err == nil {
 			if receipt.BuyerID != u.ID {
 				return order{}, rejected(409, "この商品は売り切れました。")
@@ -203,19 +233,17 @@ func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
 		if err = tx.QueryRowContext(ctx, "SELECT balance FROM accounts WHERE id=$1 FOR UPDATE", u.ID).Scan(&balance); err != nil {
 			return order{}, err
 		}
-		credit := min(balance, price)
-		payment := price - credit
-		if payment > paymentLimit {
-			return order{}, rejected(409, "残高を充当した後の不足額が10,000円を超えています。")
-		}
-		if data.Credit == nil || data.Payment == nil || *data.Credit != credit || *data.Payment != payment {
-			return order{}, rejected(409, "購入内訳が更新されました。金額を確認してから購入してください。")
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE accounts SET balance=balance-$1 WHERE id=$2", credit, u.ID); err != nil {
+		credit, payment, err := data.amounts(price, balance)
+		if err != nil {
 			return order{}, err
 		}
-		return readOrder(tx.QueryRowContext(ctx, `INSERT INTO orders(listing_id,buyer_id,credit,payment) VALUES($1,$2,$3,$4)
-    RETURNING listing_id,buyer_id,credit,payment,created_at,$5::text`, id, u.ID, credit, payment, title))
+		if credit > 0 {
+			if _, err = tx.ExecContext(ctx, "UPDATE accounts SET balance=balance-$1 WHERE id=$2", credit, u.ID); err != nil {
+				return order{}, err
+			}
+		}
+		return readOrder(tx.QueryRowContext(ctx, `INSERT INTO orders(listing_id,buyer_id,credit,payment,method) VALUES($1,$2,$3,$4,$5)
+    RETURNING listing_id,buyer_id,credit,payment,method,created_at,$6::text`, id, u.ID, credit, payment, data.Method, title))
 	})
 	if err != nil {
 		return err
@@ -224,8 +252,12 @@ func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
 }
 
 func (a *app) orders(w http.ResponseWriter, r *http.Request, u account) error {
-	rows, err := a.db.QueryContext(r.Context(), `SELECT o.listing_id,o.buyer_id,o.credit,o.payment,o.created_at,l.title
- FROM orders o JOIN listings l ON l.id=o.listing_id WHERE o.buyer_id=$1 ORDER BY o.created_at DESC`, u.ID)
+	query := `SELECT o.listing_id,o.buyer_id,o.credit,o.payment,o.method,o.created_at,l.title
+ FROM orders o JOIN listings l ON l.id=o.listing_id WHERE o.buyer_id=$1 ORDER BY o.created_at DESC`
+	if u.Demo {
+		query = `SELECT listing_id,buyer_id,credit,payment,method,created_at,title FROM demo_orders WHERE buyer_id=$1 ORDER BY created_at DESC`
+	}
+	rows, err := a.db.QueryContext(r.Context(), query, u.ID)
 	if err != nil {
 		return err
 	}

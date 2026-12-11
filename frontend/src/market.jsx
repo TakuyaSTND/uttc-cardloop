@@ -213,11 +213,10 @@ export function Listing({ id, user }) {
           </dl>
           <div className="item-actions">
             {apiPending ? <Note>公開APIへの接続後に購入・DMが使えます。</Note>
-              : user?.demo ? <LinkButton href="/trades/new" variant="secondary">トレカのサンプル査定へ</LinkButton>
               : user?.id === item.seller_id
                 ? <LinkButton href="/inbox" variant="secondary">メッセージを確認</LinkButton>
                 : <>
-                    {item.seller_id !== 'sample-seller' && <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
+                    {!user?.demo && item.seller_id !== 'sample-seller' && <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
                     {!item.sold && <LinkButton href={checkoutPath(id)}>購入手続きへ</LinkButton>}
                     {item.sold && <Note>この商品は売り切れました。</Note>}
                   </>}
@@ -231,38 +230,48 @@ export function Listing({ id, user }) {
   </>}</Pending>;
 }
 
-export function Checkout({ id, user, token, refreshUser }) {
+export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
   const load = useLoad(() => api(listingPath(id)), [id]);
+  const orders = useLoad(() => api('/orders', { token }), [token]);
   const [receipt, setReceipt] = useState(null);
+  const [method, setMethod] = useState(preferredMethod === 'balance' ? 'balance' : 'card');
   const action = useAction();
+  const recorded = receipt || orders.value?.find(order => order.listing_id === id);
   return <section className="narrow">
-    <PageTitle title={receipt ? '購入完了' : '購入手続き'} back={listingPath(id)} backLabel="商品詳細へ" />
+    <PageTitle title={recorded ? '購入完了' : '購入手続き'} back={listingPath(id)} backLabel="商品詳細へ" />
     <Pending load={load}>{item => {
-      const credit = receipt?.credit ?? Math.min(user.balance, item.price);
-      const payment = receipt?.payment ?? item.price - credit;
+      const credit = recorded?.credit ?? (method === 'balance' ? Math.min(user.balance, item.price) : 0);
+      const payment = recorded?.payment ?? item.price - credit;
+      const limited = method === 'balance' && payment > 10000;
+      const inactive = !user.demo && (item.seller_id === user.id || item.sold);
       return <div className="stack">
         <div className="panel checkout-item">
           <Art art={listingArt(item)} image={listingImage(item)} />
           <div><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
         </div>
         <div className="panel stack">
-          <div className="line"><h2>支払い内訳</h2><span className="pill gray">模擬決済</span></div>
+          <div className="line"><h2>支払い内訳</h2><span className="pill gray">{user.demo ? 'デモ購入' : '模擬決済'}</span></div>
+          {!recorded && !inactive && <fieldset className="payment-methods" disabled={action.pending}>
+            <legend>支払い方法を選ぶ</legend>
+            <label><input type="radio" name="method" checked={method === 'card'} onChange={() => setMethod('card')} /> カードで全額支払う</label>
+            <label><input type="radio" name="method" checked={method === 'balance'} onChange={() => setMethod('balance')} /> 下取り残高を使う</label>
+          </fieldset>}
           <div className="checkout-box">{moneyRows(item.price, credit, payment)}</div>
-          {receipt
+          {recorded
             ? <><Note>購入を記録しました。下取り残高は {yen(user.balance)} です。</Note><LinkButton variant="secondary" href="/account">購入履歴へ</LinkButton></>
-            : item.seller_id === user.id || item.sold
+            : inactive
               ? <Note error>{item.sold ? 'この商品は売り切れました。' : '自分の出品は購入できません。'}</Note>
               : <>
-                {payment > 10000 && <Note error>残高充当後の不足額は、1回10,000円までです。下取りで残高を増やすと購入できる場合があります。</Note>}
+                {limited && <Note error>残高充当後の不足額は、1回10,000円までです。</Note>}
                 <Note error>{action.error}</Note>
-                <Button disabled={action.pending || payment > 10000} onClick={() => action.run(async () => {
-                  try { setReceipt(await api(listingPath(id) + '/buy', { token, method: 'POST', data: { credit, payment } })); }
+                <Button disabled={orders.pending || action.pending || limited} onClick={() => action.run(async () => {
+                  try { setReceipt(await api(listingPath(id) + '/buy', { token, method: 'POST', data: { method, credit, payment } })); }
                   catch (error) { if (error.status === 409) load.refresh(); throw error; }
                   finally { await refreshUser().catch(() => {}); }
-                })}>{credit > 0 ? '残高を充当して購入' : '模擬決済で購入'}</Button>
+                })}>{method === 'balance' ? '残高を使って購入する' : 'カードで購入する'}</Button>
               </>}
         </div>
-        {!receipt && !item.sold && item.seller_id !== user.id && (
+        {!recorded && !inactive && (
           <aside className="panel checkout-trade">
             <div><h2>トレカの下取り残高を使う</h2><p>手持ちのカードを査定し、下取り成立後にこの購入へ戻れます。</p></div>
             <LinkButton href={'/trades/new' + tradePaths(id)} variant="secondary">手持ちのトレカを下取り</LinkButton>

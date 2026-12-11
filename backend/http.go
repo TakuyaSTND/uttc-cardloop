@@ -67,6 +67,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/listings/{id}/dm/{buyer}", a.member(a.sendMessage))
 	mux.HandleFunc("POST /api/description", a.member(a.description))
 	mux.HandleFunc("POST /api/estimates", a.member(a.estimate))
+	mux.HandleFunc("POST /api/cards/detect", a.member(a.detectCards))
+	mux.HandleFunc("GET /api/estimates", a.member(a.savedEstimates))
+	mux.HandleFunc("GET /api/estimates/{id}/image", a.member(a.estimateImage))
 	mux.HandleFunc("POST /api/trades", a.member(a.requestTrade))
 	mux.HandleFunc("GET /api/trades", a.member(a.trades))
 	mux.HandleFunc("GET /api/operations/trades", a.member(a.operations))
@@ -196,7 +199,7 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 		}
 		err := a.db.QueryRowContext(r.Context(), `SELECT a.id,a.name,a.role,a.balance,false FROM sessions s
     JOIN accounts a ON a.id=s.account_id WHERE s.hash=$1 AND s.expires_at>now()
-    UNION ALL SELECT id,'デモユーザー','member',0,true FROM demo_accounts WHERE session_hash=$1 AND expires_at>now()`,
+		UNION ALL SELECT id,'デモユーザー','member',balance,true FROM demo_accounts WHERE session_hash=$1 AND expires_at>now()`,
 			tokenHash(token)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &u.Demo)
 		if errors.Is(err, sql.ErrNoRows) {
 			return rejected(401, "ログインしてください。")
@@ -206,7 +209,9 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 		}
 		if u.Demo {
 			switch r.Pattern {
-			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "POST /api/estimates", "POST /api/logout":
+			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "GET /api/estimates",
+				"POST /api/estimates", "POST /api/cards/detect", "POST /api/trades", "POST /api/trades/{id}/action",
+				"POST /api/listings/{id}/buy", "POST /api/logout":
 			default:
 				return rejected(403, "デモではサンプル写真の査定を試せます。")
 			}
@@ -314,6 +319,7 @@ func (a *app) geminiMode() string {
 func (a *app) config(w http.ResponseWriter, r *http.Request) error {
 	return jsonResponse(w, 200, map[string]any{
 		"catalog": catalog, "conditions": conditions, "limit": paymentLimit, "gemini": a.ai != nil, "geminiMode": a.geminiMode(),
-		"demoLogin": map[string]string{"email": demoEmail, "password": demoPassword},
+		"demoLogin":       map[string]string{"email": demoEmail, "password": demoPassword},
+		"guidedAppraisal": true,
 	})
 }
