@@ -12,8 +12,8 @@ import (
 
 func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error {
 	var data struct {
-		Code, Photo, ExtraPhoto, SourceListing, SaveKey, ReplaceID string
-		Sample, SampleCloseup, Manual                              bool
+		Code, Photo, ExtraPhoto, SourceListing, SaveKey, ReplaceID, Identifier string
+		Sample, SampleCloseup, Manual                                          bool
 	}
 	if err := input(w, r, &data); err != nil {
 		return err
@@ -43,6 +43,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	if !data.Manual || data.Sample {
 		result = observe(r.Context(), a.ai, images, data.Sample, data.SampleCloseup)
 	}
+	result.Identifier = field(data.Identifier, 80)
 	var priceRange []int
 	switch {
 	case result.NextPhoto != "":

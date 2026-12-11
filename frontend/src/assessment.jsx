@@ -172,7 +172,7 @@ export function Appraisal({ user, token, next }) {
       const data = {
         code: card.code, sample: card.sample, sampleCloseup: card.closeup,
         photo: card.sample ? '' : card.front, extraPhoto: card.sample ? '' : card.extra,
-        manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID,
+        manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID, identifier: card.identifier,
       };
       const result = await api('/estimates', { token, method: 'POST', data });
       if (draft.current.cards.some(item => item.id === card.id && item.revision === revision)) {
@@ -346,7 +346,7 @@ export function SavedAppraisals({ token, settings, next }) {
     <Pending load={load}>{items => items.length ? items.map(item => {
       const entry = settings.catalog[item.catalog_code];
       return <article className="panel stack" key={item.id}>
-        <h2>{entry?.name || item.catalog_code}</h2>
+        <h2>{item.result.identifier || entry?.name || item.catalog_code}</h2>
         <div className="appraisal-photos">
           {item.has_image && <SavedPhoto item={item} token={token} />}
           {item.has_extra_image && <SavedPhoto item={item} token={token} extra />}

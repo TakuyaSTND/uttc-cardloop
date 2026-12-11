@@ -59,14 +59,16 @@ test('public demo completes an isolated appraisal, trade and checkout', async ()
     const initial = await draft(first.token, 'aurora', { sampleCloseup: false });
     assert.equal(initial.result.route, 'more_photo');
     const saveKey = randomUUID();
-    const sample = { saveKey, sourceListing: 'sample-aurora' };
+    const sample = { saveKey, sourceListing: 'sample-aurora', identifier: '検出したオーロラ' };
     const estimate = await draft(first.token, 'aurora', sample);
     assert.equal(estimate.result.mode, 'demo');
     assert.equal(estimate.result.route, 'estimate');
     assert.ok(estimate.id);
     assert.equal((await draft(first.token, 'aurora', sample)).id, estimate.id);
-    assert.equal((await get('/estimates', first.token)).length, 1);
-    const replacement = await draft(first.token, 'aurora', { replaceID: estimate.id });
+    const saved = await get('/estimates', first.token);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].result.identifier, sample.identifier);
+    const replacement = await draft(first.token, 'aurora', { replaceID: estimate.id, identifier: sample.identifier });
     assert.equal(replacement.id, estimate.id);
     for (const path of ['/trades', '/inbox', '/orders', '/estimates']) {
       assert.deepEqual(await get(path, second.token), []);

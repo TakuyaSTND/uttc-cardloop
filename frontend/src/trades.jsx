@@ -117,7 +117,7 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
     <article className="panel stack">
       <div className="line">
         <div>
-          <h2>{entry?.name || item.catalog_code}</h2>
+          <h2>{item.result.identifier || entry?.name || item.catalog_code}</h2>
           <small>
             {operator && item.member + " · "}
             {tstamp(item.created_at)}
@@ -308,7 +308,7 @@ function OperationQueue({ items, settings, demo }) {
           <div>
             <span className="pill">{statusNames[item.status]}</span>
             <h2>
-              {settings.catalog[item.catalog_code]?.name || item.catalog_code}
+              {item.result.identifier || settings.catalog[item.catalog_code]?.name || item.catalog_code}
             </h2>
             <p className="muted">
               {item.member} · {tstamp(item.created_at)}
