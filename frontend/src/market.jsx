@@ -4,13 +4,25 @@ import {
   listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, PhotoChoice, moneyRows, tstamp,
 } from './shared';
 
+const categories = { cards: 'トレカ', accessories: '装飾品', other: 'その他' };
 const sampleCatalog = [
-  { id: 'sample-pouch', title: '帆布のミニポーチ', condition: '目立った傷なし', price: 2600, art: 'pouch', description: '生成り色の帆布ポーチ。小物を持ち歩くのにちょうどよいサイズです。' },
-  { id: 'sample-aurora', title: 'オーロラの使い', condition: '未使用に近い', price: 12000, art: 'aurora', description: '箔押しの架空カード。表面の図柄に沿って光が走ります。' },
-  { id: 'sample-tidal', title: '潮の守護者', condition: '目立った傷なし', price: 6800, art: 'tidal', description: '潮の流れを描いた、光沢のあるブルーの架空カードです。' },
-  { id: 'sample-grove', title: '深緑の庭師', condition: 'やや傷あり', price: 2800, art: 'grove', description: '森を題材にした架空シリーズのカードです。' },
-  { id: 'sample-atlas', title: '星図の旅人', condition: '未使用に近い', price: 4200, art: 'atlas', description: '星図と観測機器を題材にした架空シリーズのカードです。' },
+  { id: 'sample-twist', title: 'ツイストリング', condition: '目立った傷なし', price: 3200, art: 'twist', category: 'accessories', description: '銀色のロープ模様が一周する細身のリングです。' },
+  { id: 'sample-reef', title: '月灯りのクラゲ', condition: '未使用に近い', price: 3400, art: 'reef', category: 'cards', description: '月明かりに浮かぶクラゲを描いた、青緑の架空トレカです。' },
+  { id: 'sample-phoenix', title: '暁の不死鳥', condition: '目立った傷なし', price: 5400, art: 'phoenix', category: 'cards', description: '赤い峡谷から飛び立つ不死鳥を描いた架空トレカです。' },
+  { id: 'sample-moonfox', title: '白嶺のキツネ', condition: '未使用に近い', price: 3800, art: 'moonfox', category: 'cards', description: '雪山と白いキツネを描いた、深い青の架空トレカです。' },
+  { id: 'sample-leaf', title: '葉のヴィンテージ風ブローチ', condition: 'やや傷あり', price: 2400, art: 'leaf', category: 'accessories', description: '葉脈を刻んだ真鍮色のブローチです。' },
+  { id: 'sample-greenstone', title: '若草色のしずくネックレス', condition: '目立った傷なし', price: 4800, art: 'greenstone', category: 'accessories', description: '淡い緑のしずく形ペンダントを金色の細いチェーンに合わせています。' },
+  { id: 'sample-earrings', title: '小粒パール風ピアス', condition: '未使用に近い', price: 1900, art: 'earrings', category: 'accessories', description: 'アイボリー色の丸いパーツを使ったスタッドピアスです。' },
+  { id: 'sample-pouch', title: '帆布のミニポーチ', condition: '目立った傷なし', price: 2600, art: 'pouch', category: 'other', description: '生成り色の帆布ポーチ。小物を持ち歩くのにちょうどよいサイズです。' },
+  { id: 'sample-aurora', title: 'オーロラの使い', condition: '未使用に近い', price: 12000, art: 'aurora', category: 'cards', description: '箔押しの架空カード。表面の図柄に沿って光が走ります。' },
+  { id: 'sample-tidal', title: '潮の守護者', condition: '目立った傷なし', price: 6800, art: 'tidal', category: 'cards', description: '潮の流れを描いた、光沢のあるブルーの架空カードです。' },
+  { id: 'sample-grove', title: '深緑の庭師', condition: 'やや傷あり', price: 2800, art: 'grove', category: 'cards', description: '森を題材にした架空シリーズのカードです。' },
+  { id: 'sample-atlas', title: '星図の旅人', condition: '未使用に近い', price: 4200, art: 'atlas', category: 'cards', description: '星図と観測機器を題材にした架空シリーズのカードです。' },
 ].map(item => ({ ...item, seller_id: 'sample-seller', seller: 'Cardloop サンプル', sold: false }));
+const sampleCategories = new Map(sampleCatalog.map(item => [item.id, item.category]));
+const listingCategory = item => item.category || sampleCategories.get(item.id) || 'other';
+const listingArt = item => item.id === 'sample-pouch' ? 'pouch' : item.art;
+const searchText = text => text.normalize('NFKC').toLowerCase().trim();
 
 const marketItems = () => apiPending ? Promise.resolve(sampleCatalog) : api('/listings');
 const marketItem = id => {
@@ -24,10 +36,13 @@ function ListingGrid({ items }) {
   return <div className="cards">
     {items.map(item => <a key={item.id} className="listing" href={'#' + listingPath(item.id)}>
       <div className="listing-visual">
-        <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} image={listingImage(item)} sold={item.sold} />
+        <Art art={listingArt(item)} image={listingImage(item)} sold={item.sold} />
         <strong className="listing-price">{yen(item.price)}</strong>
       </div>
-      <div className="listing-info"><h3>{item.title}</h3><p>{item.condition}</p></div>
+      <div className="listing-info">
+        <h3>{item.title}</h3>
+        <p>{item.condition}{item.seller_id === 'sample-seller' && <span className="sample-label">サンプル</span>}</p>
+      </div>
     </a>)}
   </div>;
 }
@@ -35,43 +50,46 @@ function ListingGrid({ items }) {
 export function Market() {
   const listings = useLoad(marketItems, []);
   const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
   const [sort, setSort] = useState('new');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const keyword = searchText(query);
   return <>
-    <section className="market-panel" aria-labelledby="market-title">
-      <div className="market-heading">
-        <div><h1 id="market-title">マーケット</h1><p>気になる商品を探す</p></div>
-        <span className="market-motif" aria-hidden="true" />
-      </div>
+    <div className="market-tools">
       <div className="market-search">
         <span className="ui-icon i-search" aria-hidden="true" />
         <input aria-label="商品名で検索" type="search" placeholder="商品名で検索" value={query} onChange={e => setQuery(e.target.value)} />
       </div>
-    </section>
+      <a className="market-trade" href="#/trades/new">
+        <span className="ui-icon i-trade" aria-hidden="true" />
+        <span>トレカ下取り</span>
+        <span className="market-trade-arrow" aria-hidden="true">›</span>
+      </a>
+    </div>
+    <div className="market-categories" role="group" aria-label="商品カテゴリ">
+      {Object.entries({ '': 'すべて', ...categories }).map(([key, label]) =>
+        <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</button>
+      )}
+    </div>
     <section className="market-feed" aria-labelledby="listings-title">
       <div className="feed-heading">
-        <h2 id="listings-title">{query.trim() ? '検索結果' : '商品を探す'}</h2>
+        <h1 id="listings-title">{keyword ? '検索結果' : '商品一覧'}</h1>
         <div className="filters">
           <Button variant={onlyAvailable ? 'filter-chip selected' : 'filter-chip'} aria-pressed={onlyAvailable} onClick={() => setOnlyAvailable(value => !value)}>販売中のみ</Button>
           <select aria-label="並び順" value={sort} onChange={e => setSort(e.target.value)}>
             <option value="new">新着順</option><option value="price">価格が安い順</option>
           </select>
-          {!apiPending && <Button variant="ghost" onClick={listings.refresh} disabled={listings.pending}>更新</Button>}
         </div>
       </div>
       {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　公開APIの接続待ち。以下は表示例です。</p>}
       <Pending load={listings}>{items => {
-        const visible = items.filter(item => (!onlyAvailable || !item.sold) && item.title.toLowerCase().includes(query.trim().toLowerCase()));
+        const visible = items.filter(item => (!onlyAvailable || !item.sold)
+          && (!category || listingCategory(item) === category)
+          && searchText(item.title).includes(keyword));
         if (sort === 'price') visible.sort((a, b) => a.price - b.price);
         return <ListingGrid items={visible} />;
       }}</Pending>
     </section>
-    <aside className="trade-promo" aria-label="トレカ下取り">
-      <div><h2>トレカを下取りに</h2><p>手持ちのカードを写真査定し、成立した下取りの残高を次の購入に使えます。</p>
-        <LinkButton href="/trades/new" variant="lime">トレカを写真査定</LinkButton>
-      </div>
-      <div className="promo-card collectible aurora" aria-hidden="true" />
-    </aside>
   </>;
 }
 
@@ -151,6 +169,10 @@ export function Sell({ token, settings }) {
       <section className="panel stack">
         <h2>商品情報</h2>
         <Field label="商品名"><input name="title" required maxLength={80} /></Field>
+        <Field label="カテゴリ（任意）"><select name="category">
+          <option value="">指定なし</option>
+          {Object.entries(categories).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></Field>
         <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
         {settings.gemini && <details className="draft-tool">
           <summary>Geminiで商品説明を作る</summary>
@@ -175,7 +197,7 @@ export function Listing({ id, user }) {
     <a className="back" href="#/">← マーケットへ</a>
     {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　この商品は表示例です。</p>}
     <section className="split details">
-      <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} title={item.title + 'の商品画像'} image={listingImage(item)} sold={item.sold} />
+      <Art art={listingArt(item)} title={item.title + 'の商品画像'} image={listingImage(item)} sold={item.sold} />
       <div className="item-body">
         <section className="panel stack item-summary">
           <div className="item-heading">
@@ -216,7 +238,7 @@ export function Checkout({ id, user, token, refreshUser }) {
       const payment = receipt?.payment ?? item.price - credit;
       return <div className="stack">
         <div className="panel checkout-item">
-          <Art art={item.id === 'sample-pouch' ? 'pouch' : item.art} image={listingImage(item)} />
+          <Art art={listingArt(item)} image={listingImage(item)} />
           <div><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
         </div>
         <div className="panel stack">

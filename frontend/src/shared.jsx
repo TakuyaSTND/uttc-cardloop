@@ -88,7 +88,7 @@ export function moneyRows(price, credit, payment) {
 export function Art({ art = 'plain', title, image, sold }) {
   return <div className="art-frame">
     {image
-      ? <img className="listing-photo" src={image} alt={title} />
+      ? <img className="listing-photo" src={image} alt={title || ''} />
       : <div className={'collectible ' + art} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true} />}
     {sold && <span className="pill sold">売り切れ</span>}
   </div>;

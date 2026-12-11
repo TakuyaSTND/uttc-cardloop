@@ -59,18 +59,19 @@ type listing struct {
 	Description string    `json:"description"`
 	Price       int       `json:"price"`
 	Art         string    `json:"art"`
+	Category    string    `json:"category"`
 	HasImage    bool      `json:"has_image"`
 	Created     time.Time `json:"created_at"`
 	Seller      string    `json:"seller"`
 	Sold        bool      `json:"sold"`
 }
 
-const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL
+const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.category,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL
  FROM listings l JOIN accounts a ON a.id=l.seller_id LEFT JOIN orders o ON o.listing_id=l.id`
 
 func readListing(row scanner) (listing, error) {
 	var l listing
-	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.HasImage, &l.Created, &l.Seller, &l.Sold)
+	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.Category, &l.HasImage, &l.Created, &l.Seller, &l.Sold)
 	return l, err
 }
 func (a *app) listings(w http.ResponseWriter, r *http.Request) error {
@@ -112,8 +113,8 @@ func (a *app) listingImage(w http.ResponseWriter, r *http.Request) error {
 }
 func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) error {
 	var data struct {
-		Title, Description, Condition, Image string
-		Price                                int
+		Title, Description, Condition, Image, Category string
+		Price                                          int
 	}
 	if err := input(w, r, &data); err != nil {
 		return err
@@ -122,14 +123,17 @@ func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) e
 	if title == "" || description == "" || !slices.Contains(conditions, data.Condition) || !validPrice(data.Price) {
 		return rejected(400, "商品名、状態、説明、1円以上の整数価格を入力してください。")
 	}
+	if !slices.Contains([]string{"", "cards", "accessories", "other"}, data.Category) {
+		return rejected(400, "選択できるカテゴリを指定してください。")
+	}
 	if data.Image != "" {
 		if _, err := decodePhoto(data.Image); err != nil {
 			return err
 		}
 	}
 	id := newToken()
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO listings(id,seller_id,title,condition,description,price,image)
-   VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''))`, id, u.ID, title, data.Condition, description, data.Price, data.Image); err != nil {
+	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO listings(id,seller_id,title,condition,description,price,image,category)
+   VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8)`, id, u.ID, title, data.Condition, description, data.Price, data.Image, data.Category); err != nil {
 		return err
 	}
 	return jsonResponse(w, 201, map[string]string{"id": id})

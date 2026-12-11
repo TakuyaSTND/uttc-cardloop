@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS listings (
   image text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '' CHECK (category IN ('', 'cards', 'accessories', 'other'));
 CREATE TABLE IF NOT EXISTS orders (
   listing_id text PRIMARY KEY REFERENCES listings(id),
   buyer_id text NOT NULL REFERENCES accounts(id),

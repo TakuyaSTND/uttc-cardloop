@@ -92,27 +92,39 @@ func seed(ctx context.Context, db *sql.DB) error {
 	if os.Getenv("CARDLOOP_SEED") == "0" {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO accounts(id,email,name,password) VALUES ('sample-seller','seller@cardloop.invalid','Cardloop サンプル','') ON CONFLICT DO NOTHING`); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id,email,name,password) VALUES ('sample-seller','seller@cardloop.invalid','Cardloop サンプル','') ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
 	rows := []struct {
 		id, title, condition, description string
 		price                             int
-		art                               string
+		art, category                     string
 	}{
-		{"sample-aurora", "オーロラの使い", "未使用に近い", "箔押しのサンプルカード。表面のイラストに沿って光が走ります。", 12000, "aurora"},
-		{"sample-tidal", "潮の守護者", "目立った傷なし", "光沢のあるブルーのサンプルカード。", 6800, "tidal"},
-		{"sample-atlas", "星図の旅人", "未使用に近い", "星を題材にした架空シリーズのサンプルカード。", 4200, "atlas"},
-		{"sample-grove", "深緑の庭師", "やや傷あり", "森を題材にした架空シリーズのサンプルカード。", 2800, "grove"},
-		{"sample-pouch", "帆布のミニポーチ", "目立った傷なし", "生成り色の帆布ポーチ。小物入れに使えるサイズのサンプル出品です。", 2600, "plain"},
+		{"sample-aurora", "オーロラの使い", "未使用に近い", "箔押しのサンプルカード。表面のイラストに沿って光が走ります。", 12000, "aurora", "cards"},
+		{"sample-tidal", "潮の守護者", "目立った傷なし", "光沢のあるブルーのサンプルカード。", 6800, "tidal", "cards"},
+		{"sample-atlas", "星図の旅人", "未使用に近い", "星を題材にした架空シリーズのサンプルカード。", 4200, "atlas", "cards"},
+		{"sample-grove", "深緑の庭師", "やや傷あり", "森を題材にした架空シリーズのサンプルカード。", 2800, "grove", "cards"},
+		{"sample-pouch", "帆布のミニポーチ", "目立った傷なし", "生成り色の帆布ポーチ。小物入れに使えるサイズのサンプル出品です。", 2600, "plain", "other"},
+		{"sample-twist", "ツイストリング", "目立った傷なし", "銀色のロープ模様が一周する細身のリングです。サンプル出品です。", 3200, "twist", "accessories"},
+		{"sample-reef", "月灯りのクラゲ", "未使用に近い", "月明かりに浮かぶクラゲを描いた、青緑の架空トレカです。", 3400, "reef", "cards"},
+		{"sample-phoenix", "暁の不死鳥", "目立った傷なし", "赤い峡谷から飛び立つ不死鳥を描いた、銅色の枠の架空トレカです。", 5400, "phoenix", "cards"},
+		{"sample-moonfox", "白嶺のキツネ", "未使用に近い", "雪山と白いキツネを描いた、深い青の架空トレカです。", 3800, "moonfox", "cards"},
+		{"sample-leaf", "葉のヴィンテージ風ブローチ", "やや傷あり", "葉脈を刻んだ真鍮色のブローチです。サンプル出品です。", 2400, "leaf", "accessories"},
+		{"sample-greenstone", "若草色のしずくネックレス", "目立った傷なし", "淡い緑のしずく形ペンダントに、金色の細いチェーンを合わせています。サンプル出品です。", 4800, "greenstone", "accessories"},
+		{"sample-earrings", "小粒パール風ピアス", "未使用に近い", "アイボリー色の丸いパーツを使ったスタッドピアスです。サンプル出品です。", 1900, "earrings", "accessories"},
 	}
 	for _, r := range rows {
-		if _, err := db.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,art)
-    VALUES ($1,'sample-seller',$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, r.id, r.title, r.condition, r.description, r.price, r.art); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,art,category)
+    VALUES ($1,'sample-seller',$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, r.id, r.title, r.condition, r.description, r.price, r.art, r.category); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func main() {
