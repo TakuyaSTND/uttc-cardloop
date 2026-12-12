@@ -7,6 +7,7 @@ export const jump = path => { window.location.hash = path; };
 export const listingPath = id => '/listings/' + encodeURIComponent(id);
 export const dmPath = (id, buyer) => listingPath(id) + '/dm/' + encodeURIComponent(buyer);
 export const checkoutPath = id => listingPath(id) + '/checkout';
+export const balanceEntryPath = (kind, ref) => '/account/balance?entry=' + encodeURIComponent(kind + ':' + ref);
 export const tradePaths = id => '?next=' + encodeURIComponent(id || '');
 export const tstamp = time => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(time));
 
@@ -77,10 +78,17 @@ export function PageTitle({ title, children, back, backLabel = 'マーケット�
 export function Field({ label, hint, children }) {
   return <label className="field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
 }
-export function moneyRows(price, credit, payment) {
+export function purchaseAmounts(price, balance, method = 'balance') {
+  const credit = method === 'balance' ? Math.min(balance, price) : 0;
+  return { credit, payment: price - credit, remainingBalance: balance - credit };
+}
+
+export function moneyRows(price, credit, payment, balancePreview) {
   return <dl className="breakdown">
     <div><dt>商品価格</dt><dd>{yen(price)}</dd></div>
+    {balancePreview && <div><dt>現在の確定残高</dt><dd>{yen(balancePreview.current)}</dd></div>}
     <div><dt>下取り残高を充当</dt><dd>−{yen(credit)}</dd></div>
+    {balancePreview && <div><dt>購入後の残高見込み</dt><dd>{yen(balancePreview.remaining)}</dd></div>}
     <div><dt>模擬決済額</dt><dd>{yen(payment)}</dd></div>
   </dl>;
 }

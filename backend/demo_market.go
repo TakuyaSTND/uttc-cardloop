@@ -171,7 +171,7 @@ func (a *app) demoMessages(w http.ResponseWriter, r *http.Request, u account) er
 	rows, err := a.db.QueryContext(r.Context(), `SELECT id::text,body,
 	  CASE WHEN mine THEN account_id ELSE 'demo-peer' END,
 	  CASE WHEN mine THEN 'デモユーザー' ELSE peer END,created_at
-	  FROM demo_messages WHERE account_id=$1 AND listing_id=$2 ORDER BY id`, u.ID, id)
+	  FROM demo_messages WHERE account_id=$1 AND listing_id=$2 ORDER BY demo_messages.id`, u.ID, id)
 	if err != nil {
 		return err
 	}

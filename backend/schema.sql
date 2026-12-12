@@ -162,3 +162,7 @@ ALTER TABLE trades ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS return_phase text NOT NULL DEFAULT ''
  CHECK (return_phase IN ('', 'requested', 'shipped', 'completed'));
+ALTER TABLE estimates ADD COLUMN IF NOT EXISTS withdrawn_at timestamptz;
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS withdrawn_at timestamptz;
+ALTER TABLE estimates ADD COLUMN IF NOT EXISTS pending_photo boolean NOT NULL DEFAULT false;
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS pending_photo boolean NOT NULL DEFAULT false;

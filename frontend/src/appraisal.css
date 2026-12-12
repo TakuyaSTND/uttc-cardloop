@@ -90,3 +90,36 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.appraisal-changes {
+  padding: .65rem .8rem;
+  border-radius: .6rem;
+  background: #f6f3fa;
+}
+
+.appraisal-changes h4,
+.appraisal-changes p {
+  margin: .2rem 0;
+}
+
+.appraisal-changes ul {
+  list-style: none;
+  padding: 0;
+  margin: .35rem 0 0;
+}
+
+.appraisal-changes li {
+  border-top: 1px solid #dedbe5;
+  padding: .35rem 0;
+}
+
+.appraisal-changes small {
+  font-weight: 700;
+  margin-inline-end: .35rem;
+}
+
+.appraisal-new-value {
+  font-weight: 700;
+  color: #352060;
+  overflow-wrap: anywhere;
+}

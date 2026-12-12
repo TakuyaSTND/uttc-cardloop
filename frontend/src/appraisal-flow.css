@@ -1,0 +1,80 @@
+.batch-preview,
+.replace-card-select {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+.batch-preview summary,
+.replace-card-select summary {
+  color: var(--purple);
+  font-weight: 800;
+  cursor: pointer;
+}
+.batch-preview[open] summary,
+.replace-card-select[open] summary {
+  margin-bottom: 10px;
+}
+.replace-card-select label + .stack {
+  margin-top: 9px;
+}
+.batch-progress {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0 0;
+  padding-left: 1.65em;
+  font-size: 13px;
+}
+.batch-progress li::marker {
+  color: var(--purple);
+  font-weight: 750;
+}
+.batch-progress li > strong {
+  margin-left: 0.6em;
+  color: var(--purple);
+}
+.candidate-box.progress-box:not(.excluded) {
+  border-color: #ede6a2;
+}
+.appraisal-result-group {
+  gap: 9px;
+}
+.appraisal-result-group > h2 {
+  font-size: 1.08rem;
+}
+.appraisal-result-title:focus-visible {
+  outline: 3px solid var(--purple);
+  outline-offset: 2px;
+}
+.photo-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+}
+.photo-comparison figure {
+  min-width: 0;
+  margin: 0;
+}
+.photo-comparison figcaption {
+  margin-bottom: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.photo-comparison img {
+  max-height: 250px;
+}
+.same-card-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 750;
+}
+.same-card-check input[type="checkbox"] {
+  width: 19px;
+  height: 19px;
+  accent-color: var(--purple);
+}

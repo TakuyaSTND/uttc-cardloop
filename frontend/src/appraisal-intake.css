@@ -1,0 +1,66 @@
+.appraisal-intake {
+  padding: .55rem .8rem;
+  border: 1px solid #dedbe5;
+  border-radius: .65rem;
+  background: #fff;
+}
+
+.appraisal-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem .6rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font-weight: 750;
+  font-size: .9rem;
+}
+
+.appraisal-steps li + li::before {
+  content: '→';
+  display: inline-block;
+  margin-right: .6rem;
+  color: #615171;
+}
+
+.appraisal-intake summary {
+  cursor: pointer;
+  min-height: 44px;
+  align-content: center;
+  font-size: .87rem;
+  font-weight: 650;
+}
+
+.appraisal-intake dl,
+.appraisal-intake dd {
+  margin: 0;
+}
+
+.appraisal-intake dl {
+  display: grid;
+  gap: .55rem;
+  padding-bottom: .3rem;
+  font-size: .87rem;
+}
+
+.appraisal-intake dt {
+  font-weight: 750;
+}
+
+.purchase-source-persistent:not(.in-camera) {
+  position: sticky;
+  top: .38rem;
+  z-index: 2;
+}
+
+.purchase-source-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem .45rem;
+  align-items: baseline;
+}
+
+.purchase-source-amounts small {
+  font-size: .78rem;
+  line-height: 1.35;
+}

@@ -4,7 +4,7 @@ import { api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending,
   yen, jump, listingPath, dmPath, tstamp } from './shared';
 import { Market, Authentication, Sell, Listing, Checkout, Account } from './market';
 import { TradeList, BalanceHistory } from './trades';
-import { Appraisal, SavedAppraisals } from './assessment';
+import { Appraisal, SavedAppraisals, clearAppraisalDrafts } from './assessment';
 import { AuthenticityOperations } from './authenticity';
 import '../style.css';
 
@@ -67,6 +67,7 @@ function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(Boolean(token));
   const [authError, setAuthError] = useState('');
+  const [demoRestartNotice, setDemoRestartNotice] = useState('');
   const settings = useLoad(() => api('/config'), []);
   const authOptions = { demoLogin: settings.value?.demoLogin, loading: settings.pending };
   const [path, search] = route.split('?');
@@ -82,6 +83,7 @@ function App() {
       const path = window.location.hash.slice(1);
       if (path.startsWith('/') || !path) {
         setRoute(path || '/');
+        if (path !== '/trades/new') setDemoRestartNotice('');
         window.scrollTo(0, 0);
         document.getElementById('content')?.focus();
       }
@@ -118,7 +120,7 @@ function App() {
 
   async function refreshUser() {
     const value = await api('/me', { token });
-    setUser(value);
+    if (sessionStorage.getItem(authKey) === token) setUser(value);
   }
 
   async function signOut() {
@@ -128,6 +130,19 @@ function App() {
     setUser(null);
     setAuthError('');
     jump('/');
+  }
+
+  async function restartDemo() {
+    const session = await api('/demo/restart', { token, method: 'POST' }).catch(error => {
+      if (error.status !== 401 || !authOptions.demoLogin || sessionStorage.getItem(authKey) !== token) throw error;
+      return api('/login', { method: 'POST', data: authOptions.demoLogin });
+    });
+    const draftsCleared = await clearAppraisalDrafts(user.id).then(() => true, () => false);
+    if (sessionStorage.getItem(authKey) !== token) return;
+    signIn(session);
+    setDemoRestartNotice(draftsCleared ? '新しいデモを開始しました。'
+      : '新しいデモを開始しました。このブラウザーの古い撮影下書きは削除できませんでした。');
+    jump('/trades/new');
   }
 
   function show() {
@@ -143,8 +158,8 @@ function App() {
     if (page === 'listings' && id && action === 'dm' && buyer) return <Conversation key={route} id={id} buyer={buyer} {...common} />;
     if (page === 'listings' && id) return <Listing key={route} id={id} {...common} />;
     if (page === 'inbox') return <Inbox {...common} />;
-    if (page === 'account' && id === 'balance') return <Pending load={settings}>{value => <BalanceHistory token={token} settings={value} />}</Pending>;
-    if (page === 'account') return <Account {...common} signOut={signOut} />;
+    if (page === 'account' && id === 'balance') return <Pending load={settings}>{value => <BalanceHistory token={token} settings={value} selectedEntry={params.get('entry')} />}</Pending>;
+    if (page === 'account') return <Account {...common} signOut={signOut} restartDemo={restartDemo} />;
     if (page === 'sell') return <Pending load={settings}>{value => <Sell {...common} settings={value} />}</Pending>;
     if (page === 'operations' && id === 'authenticity') return user.role === 'operator'
       ? <AuthenticityOperations token={token} />
@@ -157,7 +172,7 @@ function App() {
       : <Note error>デモアカウントでログインしてください。</Note>;
     if (page === 'trades') return <Pending load={settings}>{value => {
       if (id === 'new') return <Appraisal key={route} {...common} settings={value} next={nextId} />;
-      if (id === 'saved') return <SavedAppraisals key={route} token={token} settings={value} next={nextId} />;
+      if (id === 'saved') return <SavedAppraisals key={route} token={token} user={user} settings={value} next={nextId} />;
       return <TradeList key={route} {...common} selectedId={id} settings={value} next={nextId} />;
     }}</Pending>;
     return <Market {...common} />;
@@ -190,7 +205,10 @@ function App() {
           : <LinkButton href="/sell">{user?.demo ? 'デモ出品' : '出品する'}</LinkButton>}
       </div>
     </div></header>
-    <main id="content" tabIndex="-1" className={'page' + (detailView ? ' detail-page' : '')}>{show()}</main>
+    <main id="content" tabIndex="-1" className={'page' + (detailView ? ' detail-page' : '')}>
+      {route === '/trades/new' && demoRestartNotice && <p className="note" role="status">{demoRestartNotice}</p>}
+      {show()}
+    </main>
     <nav className="mobile-navigation" aria-label="モバイルメニュー">
       {mobileMenu.map(([key, href, label, icon]) => (
         <a key={key} href={'#' + href} aria-current={navigation === key ? 'page' : undefined}>

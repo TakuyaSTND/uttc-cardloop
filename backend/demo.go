@@ -6,21 +6,6 @@ import (
 	"net/http"
 )
 
-func (a *app) requestDemoTrade(w http.ResponseWriter, r *http.Request, u account, id string) error {
-	var status string
-	err := a.db.QueryRowContext(r.Context(), `UPDATE demo_estimates SET status=CASE
-    WHEN status<>'saved' THEN status
-    WHEN result->>'route'='operator_review' THEN 'review' ELSE 'requested' END
-    WHERE id=$1 AND account_id=$2 RETURNING status`, id, u.ID).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return rejected(404, "査定結果が見つかりません。")
-	}
-	if err != nil {
-		return err
-	}
-	return jsonResponse(w, 201, map[string]string{"id": id})
-}
-
 func (a *app) transitionDemo(w http.ResponseWriter, r *http.Request, u account, id string, data tradeAction) error {
 	ctx := r.Context()
 	result, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (trade, error) {

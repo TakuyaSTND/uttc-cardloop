@@ -4,8 +4,11 @@ import auroraCorner from '../art/corner-aurora.webp';
 import tidalCorner from '../art/corner-tidal.webp';
 import atlasCorner from '../art/corner-atlas.webp';
 import groveCorner from '../art/corner-grove.webp';
-import { api, Art, Button, checkoutPath, jump, LinkButton, listingPath, Note, PageTitle, Pending, photoData, tradePaths, tstamp, useAction, useLoad, yen } from './shared';
+import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, tstamp, useAction, useLoad, yen } from './shared';
+import { AppraisalIntake, PurchaseSource } from './appraisal-intake';
+import { compareCard, compareWarnings, emptyDraft, restoreDraft, resultState } from './appraisal-flow.mjs';
 import './appraisal.css';
+import './appraisal-flow.css';
 
 // Coordinates on the demo tabletop photo, in the same 0–1000 units as the detection API.
 const sampleTableBounds = {
@@ -19,40 +22,48 @@ const evidenceParts = { front: '表面', back: '裏面', corner: '角', surface:
 const evidencePart = guide => guide?.includes('裏面') && !guide.includes('角') ? 'back'
   : guide?.includes('角') ? 'corner' : guide?.includes('表面') ? 'surface' : 'other';
 
-function PurchaseSource({ next, compact }) {
-  if (!next) return null;
-  return <PurchaseSourceDetails id={next} compact={compact} />;
-}
-
-function PurchaseSourceDetails({ id, compact }) {
-  const load = useLoad(() => api(listingPath(id)), [id]);
-  return <aside className={'purchase-source' + (compact ? ' in-camera' : '')} aria-label="査定のきっかけになった商品">
-    <div>
-      <small>購入元の商品</small>
-      <p>{load.value?.title || (load.pending ? '商品を確認中…' : '元の商品')}</p>
-      {load.value && <strong>{yen(load.value.price)}</strong>}
-    </div>
-    <LinkButton variant="secondary" href={checkoutPath(id) + '?method=card'}>通常の購入に戻る</LinkButton>
-  </aside>;
-}
-
-const emptyDraft = () => ({ original: '', sample: false, cards: [] });
 let database;
-function draftStorage(key, value) {
+const clearedDrafts = new Set();
+function openDraftDatabase() {
   database ??= new Promise((resolve, reject) => {
     const open = indexedDB.open('cardloop-appraisals', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('drafts');
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   });
-  return database.then(db => new Promise((resolve, reject) => {
+  return database;
+}
+function draftStorage(key, value) {
+  return openDraftDatabase().then(db => new Promise((resolve, reject) => {
+    if (clearedDrafts.has(key.split(':')[0])) {
+      resolve(undefined);
+      return;
+    }
     const tx = db.transaction('drafts', value ? 'readwrite' : 'readonly');
     const store = tx.objectStore('drafts');
-    const request = value ? store.put(value, key) : store.get(key);
+    const mutate = typeof value === 'function';
+    const request = value && !mutate ? store.put(value, key) : store.get(key);
+    if (mutate) request.onsuccess = () => {
+      const revised = value(request.result);
+      if (revised) store.put(revised, key);
+    };
     tx.oncomplete = () => resolve(request.result);
     tx.onabort = () => reject(tx.error);
     tx.onerror = () => reject(tx.error);
   }));
+}
+
+export async function clearAppraisalDrafts(userId) {
+  const prefix = userId + ':';
+  clearedDrafts.add(userId);
+  const db = await openDraftDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('drafts', 'readwrite');
+    const keys = IDBKeyRange.bound(prefix, prefix + '\uffff');
+    tx.objectStore('drafts').delete(keys);
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 async function cropPhoto(source, { left, right, top, bottom }) {
@@ -184,7 +195,7 @@ function CandidatePhoto({ original, cards, selected }) {
   return <div className="candidate-photo">
     <img src={original} alt="撮影したカードの全体写真" />
     {cards.map((card, index) => <span key={card.id} aria-hidden="true"
-      className={'candidate-box' + (index === selected ? ' current' : '') + (card.excluded ? ' excluded' : '')}
+      className={'candidate-box' + (index === selected ? ' current' : '') + (card.excluded ? ' excluded' : '') + (card.status ? ' progress-box' : '')}
       style={{ top: card.top / 10 + '%', left: card.left / 10 + '%', width: (card.right - card.left) / 10 + '%', height: (card.bottom - card.top) / 10 + '%' }}
     >{index + 1}</span>)}
   </div>;
@@ -203,7 +214,32 @@ function CardPicture({ card, extra = false }) {
 const routeTitle = { more_photo: '追加撮影が必要', estimate: '写真による概算', operator_review: '運営確認へ' };
 const modeTitle = { demo: 'サンプル写真', 'gemini-vertex': 'Geminiの写真所見', 'gemini-api': 'Geminiの写真所見', manual: '運営による確認' };
 
-function ResultText({ result, range, identifier }) {
+const findingFields = [['features', '写真で確認できた特徴'], ['condition', '写真で確認できた状態'], ['nextPhoto', '次に撮る箇所']];
+
+function ChangesFromPrevious({ result, range, previousEvidence }) {
+  if (!previousEvidence?.result) return null;
+  const previous = previousEvidence.result;
+  const changes = findingFields
+    .filter(([id]) => (previous[id] || '') !== (result[id] || ''))
+    .map(([id, label]) => ({ label, before: previous[id] || '記録なし', after: result[id] || '案内なし' }));
+  if (previous.route !== result.route) {
+    changes.push({ label: '次の進み方', before: routeTitle[previous.route], after: routeTitle[result.route] });
+  }
+  const valueText = values => values?.length === 2 ? yen(values[0]) + ' 〜 ' + yen(values[1]) : '提示なし';
+  const previousAmount = valueText(previousEvidence.range);
+  const currentAmount = valueText(range);
+  if (previousAmount !== currentAmount) changes.push({ label: '概算（サンプル）', before: previousAmount, after: currentAmount });
+  return <section className="appraisal-changes" aria-label="前回の査定との違い">
+    <h4>前回から変わった所見</h4>
+    {changes.length ? <ul>{changes.map(change => <li key={change.label}>
+      <strong>{change.label}</strong>
+      <p><small>前回</small> {change.before}</p>
+      <p><small>今回</small> <span className="appraisal-new-value">{change.after}</span></p>
+    </li>)}</ul> : <p>前回の確認から所見に変化はありません。</p>}
+  </section>;
+}
+
+function ResultText({ result, range, identifier, previousEvidence }) {
   if (!result) return null;
   return <div className="stack">
     <div className="line"><h3>{routeTitle[result.route]}</h3><span className="pill gray">{modeTitle[result.mode]}</span></div>
@@ -211,43 +247,132 @@ function ResultText({ result, range, identifier }) {
       <div><dt>識別候補</dt><dd>{result.identifier || identifier || '写真から特定できませんでした'}</dd></div>
       {result.features && <div><dt>写真で確認できた特徴</dt><dd>{result.features}</dd></div>}
       {result.condition && <div><dt>写真で確認できた状態</dt><dd>{result.condition}</dd></div>}
-      <div><dt>価格の根拠</dt><dd>{range ?
-        <><strong>{yen(range[0])} 〜 {yen(range[1])}</strong><br />サンプル価格表の範囲です。成約例の照会は行っていません。</> :
-        '確認済みの成約例がないため、写真だけでは金額を提示していません。'}</dd></div>
+      <div><dt>相場の根拠</dt><dd>{range
+        ? '架空カードのサンプル価格表を参照しています。実際の成約例は使っていません。'
+        : '価格を確認できる成約例の参照はありません。'}</dd></div>
+      <div><dt>概算額</dt><dd>{range
+        ? <strong>{yen(range[0])} 〜 {yen(range[1])}（サンプル）</strong>
+        : '金額は保留しています。'}</dd></div>
       {result.nextPhoto && <div><dt>保留理由と次にすること</dt><dd className="capture-guide">写真の情報が不足しています。{result.nextPhoto}</dd></div>}
       {result.route === 'operator_review' && <div><dt>保留理由と次にすること</dt><dd>写真だけでは価格を確定できません。保存した写真を使って下取りを申し込むと、運営が確認します。</dd></div>}
       {range && <div><dt>次にすること</dt><dd>このカードで下取りを申し込めます。購入残高は検品後の最終額に同意すると確定します。</dd></div>}
     </dl>
+    <ChangesFromPrevious result={result} range={range} previousEvidence={previousEvidence} />
   </div>;
 }
 
-export function Appraisal({ user, token, next }) {
+const resultGroups = [
+  ['action', '対応が必要'],
+  ['progress', '査定の進み具合'],
+  ['review', '運営に確認を依頼できるカード'],
+  ['ready', '概算を確認できるカード'],
+  ['closed', '申込み・除外済み'],
+];
+
+function cardName(card, fallback = '選択したカード') {
+  return card.identifier || card.estimate?.result?.identifier || fallback;
+}
+
+function newCard(candidate, batchId, excluded) {
+  const { choice, legacyCard, cardId, ...detected } = candidate;
+  const revision = legacyCard?.revision || crypto.randomUUID();
+  const shot = {
+    id: revision + '-front', revision, part: 'front', code: detected.code,
+    sample: detected.sample, image: detected.front, at: new Date().toISOString(),
+  };
+  return {
+    ...detected, ...legacyCard, batchId, revision, excluded, confirmed: true, extra: legacyCard?.extra || '',
+    history: legacyCard?.history || (excluded ? [] : [shot]),
+    savedRevision: legacyCard?.savedRevision || legacyCard?.estimate?.revision,
+  };
+}
+
+function replaceCardPhoto(card, photo, kind, { identifier, manual } = {}) {
+  const revision = crypto.randomUUID();
+  const part = kind === 'extra' ? evidencePart(card.estimate?.result.nextPhoto) : 'front';
+  const shot = {
+    id: revision + '-' + kind, revision, part, code: card.code, sample: card.sample,
+    image: photo, at: new Date().toISOString(),
+  };
+  const change = kind === 'extra'
+    ? { extra: photo, closeup: card.sample || card.closeup }
+    : { front: photo, extra: '', closeup: false, manual: Boolean(manual) };
+  return {
+    ...card, ...change, identifier: card.identifier || identifier, revision, error: '', estimate: null,
+    savedRevision: card.savedRevision || card.estimate?.revision,
+    photoSlot: kind, photoPart: part, history: [...(card.history || []), shot],
+  };
+}
+
+export function Appraisal({ user, token, next, settings }) {
   const key = user.id + ':' + next;
   const draft = useRef(emptyDraft());
+  const activeView = useRef('');
   const [view, setView] = useState(draft.current);
   const [step, setStep] = useState('loading');
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState(null);
-  const [picked, setPicked] = useState('');
-  const [working, setWorking] = useState('');
+  const targetRef = useRef(null);
+  const returnCard = useRef(null);
+  const [picked, setPicked] = useState(null);
+  const [replaceChoice, setReplaceChoice] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [working, setWorking] = useState(new Set());
+  const [queued, setQueued] = useState(new Set());
   const [storageError, setStorageError] = useState('');
+  const [reviewError, setReviewError] = useState('');
   const action = useAction();
+  const back = next ? checkoutPath(next) + '?method=balance' : '/trades';
+
+  function resumeBatch(batch) {
+    const position = Math.max(0, batch.candidates.findIndex(candidate => !candidate.choice));
+    setIndex(position);
+    setReplaceChoice(batch.candidates[position]?.choice?.targetId || '');
+    setAcknowledged(Boolean(batch.candidates[position]?.choice?.acknowledged));
+    setReviewError('');
+    setStep(batch.candidates.length ? 'review' : 'confirm');
+  }
+
   useEffect(() => {
-    let active = true;
+    activeView.current = key;
+    setStep('loading');
     draftStorage(key).then(saved => {
-      if (!active) return;
-      draft.current = saved || emptyDraft();
+      if (activeView.current !== key) return;
+      draft.current = restoreDraft(saved);
       setView(draft.current);
-      setIndex(Math.max(0, draft.current.cards.findIndex(card => !card.confirmed)));
-      setStep(draft.current.cards.length ? draft.current.reviewed ? 'results' : 'review' : draft.current.original ? 'confirm' : 'capture');
+      if (draft.current.pending) resumeBatch(draft.current.pending);
+      else setStep(draft.current.cards.length || draft.current.batches.length ? 'results' : 'capture');
     }).catch(() => {
-      if (!active) return;
+      if (activeView.current !== key) return;
       setStorageError('このブラウザーでは撮影途中の状態を保存できません。完了した査定は保存済み一覧から開けます。');
       setStep('capture');
     });
-    return () => { active = false; };
+    return () => { activeView.current = ''; };
   }, [key]);
+
+  useEffect(() => {
+    if (step !== 'results' || !returnCard.current) return;
+    const frame = requestAnimationFrame(() => {
+      const destination = returnCard.current;
+      if (!action.pending) returnCard.current = null;
+      if (!destination) return;
+      const article = document.getElementById('appraisal-card-' + destination.id);
+      const control = article?.querySelector('[data-retake="' + destination.kind + '"]');
+      const anchor = article?.querySelector('.appraisal-result-title') || article;
+      if (!anchor) return;
+      anchor.focus({ preventScroll: true });
+      if (control && destination.offset !== undefined) {
+        const position = window.scrollY + control.getBoundingClientRect().top - destination.offset;
+        window.scrollTo(0, position);
+      } else {
+        anchor.scrollIntoView({ block: 'center' });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [step, action.pending]);
+
   function update(data) {
+    if (activeView.current !== key) return;
     draft.current = { ...draft.current, ...data };
     setView(draft.current);
     draftStorage(key, draft.current).catch(() => setStorageError('撮影途中の状態をこのブラウザーに保存できませんでした。'));
@@ -255,207 +380,418 @@ export function Appraisal({ user, token, next }) {
   function patchCard(id, change) {
     update({ cards: draft.current.cards.map(card => card.id === id ? { ...card, ...change } : card) });
   }
+  function forgetWithdrawn(cardId) {
+    patchCard(cardId, { withdrawn: true, front: '', extra: '', history: [], estimate: null, error: '' });
+  }
+
   async function assess(card) {
     const revision = card.revision;
-    setWorking(card.id);
+    setWorking(previous => new Set(previous).add(card.id));
+    setQueued(previous => new Set([...previous].filter(id => id !== card.id)));
     try {
       const data = {
         code: card.code, sample: card.sample, sampleCloseup: card.closeup,
         photo: card.sample ? '' : card.front, extraPhoto: card.sample ? '' : card.extra,
-        manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID, identifier: card.identifier,
-        expectedRevision: card.savedRevision, photoSlot: card.replaceID ? card.photoSlot : card.extra ? 'both' : 'front',
-        photoPart: card.photoPart,
+        manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID, identifier: cardName(card, ''),
+        expectedRevision: card.savedRevision, photoSlot: card.replaceID ? card.photoSlot || 'front' : card.extra ? 'both' : 'front',
+        photoPart: card.photoPart, retainPending: true,
       };
       const result = await api('/estimates', { token, method: 'POST', data });
       if (draft.current.cards.some(item => item.id === card.id && item.revision === revision)) {
         patchCard(card.id, {
-          estimate: result, error: '', replaceID: result.id || card.replaceID, savedRevision: result.revision || card.savedRevision,
+          estimate: result, error: '', replaceID: result.id || result.draftId || card.replaceID, savedRevision: result.revision || card.savedRevision,
           history: (card.history || []).map(shot => shot.revision === revision ? { ...shot, result: result.result, range: result.range } : shot),
         });
       }
     } catch (error) {
       if (draft.current.cards.some(item => item.id === card.id && item.revision === revision)) {
-        patchCard(card.id, { error: error.message });
+        if (error.status === 410) forgetWithdrawn(card.id);
+        else patchCard(card.id, { error: error.message });
       }
-    } finally { setWorking(''); }
+    } finally {
+      setWorking(previous => new Set([...previous].filter(id => id !== card.id)));
+    }
   }
+
+  function runAssessments(cards) {
+    if (!cards.length) return;
+    setQueued(new Set(cards.map(card => card.id)));
+    action.run(async () => {
+      for (let cursor = 0; cursor < cards.length; cursor += 2) {
+        if (activeView.current !== key) break;
+        await Promise.all(cards.slice(cursor, cursor + 2).map(assess));
+      }
+    });
+  }
+
+  function chooseOriginal(photo, sample) {
+    const previous = draft.current.pending;
+    if (previous?.candidates.length && previous.original !== photo &&
+        !window.confirm('確認途中の候補だけを新しい写真に切り替えます。前の写真で確認済みのカードは残ります。切り替えますか？')) return false;
+    const pending = previous?.original === photo ? previous : { id: crypto.randomUUID(), original: photo, sample, candidates: [] };
+    update({ pending });
+    setStep('confirm');
+    return true;
+  }
+
   function startReview() {
-    if (draft.current.cards.length) {
-      setStep('review');
+    const batch = draft.current.pending;
+    if (batch.candidates.length) {
+      resumeBatch(batch);
       return;
     }
     action.run(async () => {
-      const original = draft.current.original;
-      const sample = draft.current.sample;
+      const { original, sample } = batch;
       const found = await api('/cards/detect', { token, method: 'POST', data: { sample, photo: sample ? '' : original } });
+      if (draft.current.pending?.id !== batch.id) return;
       const tabletop = sample && original === sampleTable;
-      const cards = await Promise.all(found.cards.map(async (candidate, i) => {
+      const candidates = await Promise.all(found.cards.map(async (candidate, position) => {
         const card = tabletop ? { ...candidate, ...sampleTableBounds[candidate.code] } : candidate;
-        const revision = crypto.randomUUID();
-        const front = !sample || tabletop ? await cropPhoto(original, card) : '';
         return {
-          ...card, id: crypto.randomUUID(), revision, sample, closeup: sample && i > 0,
-          front, extra: '', manual: found.mode === 'manual',
-          history: [{ id: revision + '-front', revision, part: 'front', code: card.code, sample, image: front, at: new Date().toISOString() }],
+          ...card, id: crypto.randomUUID(), sample, closeup: sample && position > 0,
+          front: !sample || tabletop ? await cropPhoto(original, card) : '', manual: found.mode === 'manual',
         };
       }));
-      update({ cards, reviewed: false });
-      setIndex(0);
-      setStep('review');
+      if (draft.current.pending?.id !== batch.id) return;
+      if (!candidates.length) throw new Error('カードを見つけられませんでした。撮り直してください。');
+      const pending = { ...batch, candidates };
+      update({ pending });
+      resumeBatch(pending);
     });
   }
-  function confirmCard(excluded) {
-    const card = draft.current.cards[index];
-    patchCard(card.id, { excluded, confirmed: true });
-    if (index + 1 < draft.current.cards.length) {
-      setIndex(index + 1);
+
+  function selectCandidate(position, candidates = draft.current.pending.candidates) {
+    const replacement = candidates[position]?.choice;
+    setIndex(position);
+    setReplaceChoice(replacement?.kind === 'replace' ? replacement.targetId : '');
+    setAcknowledged(Boolean(replacement?.acknowledged));
+    setReviewError('');
+  }
+
+  function confirmCandidate(choice) {
+    const batch = draft.current.pending;
+    let candidates = batch.candidates.map((candidate, position) => position === index ? { ...candidate, choice } : candidate);
+    const nextIndex = candidates.findIndex((candidate, position) => position > index && !candidate.choice);
+    const earlierIndex = candidates.findIndex(candidate => !candidate.choice);
+    if (earlierIndex >= 0) {
+      update({ pending: { ...batch, candidates } });
+      selectCandidate(nextIndex < 0 ? earlierIndex : nextIndex, candidates);
       return;
     }
-    update({ reviewed: true });
-    setStep('results');
-    action.run(async () => {
-      for (const item of draft.current.cards) if (!item.excluded && !item.estimate) await assess(item);
+
+    const originalCards = draft.current.cards;
+    const targets = new Set();
+    const staleIndex = candidates.findIndex(candidate => {
+      if (candidate.choice.kind !== 'replace') return false;
+      const { targetId, revision, acknowledged } = candidate.choice;
+      const old = originalCards.find(card => card.id === targetId);
+      if (!old || old.withdrawn || old.applied || old.excluded || old.revision !== revision || targets.has(targetId)) return true;
+      targets.add(targetId);
+      const match = compareCard(old, candidate);
+      return match !== 'same' && !(match === 'unknown' && acknowledged);
     });
-  }
-  function selectCapture(kind, card) {
-    setTarget({ kind, id: card.id });
-    setPicked('');
-    setStep(card.sample ? 'sample-evidence' : 'evidence');
-  }
-  function applyEvidence(photo) {
-    const card = draft.current.cards.find(item => item.id === target.id);
-    if (!card) return;
-    const change = target.kind === 'extra'
-      ? { extra: photo, closeup: card.sample || card.closeup }
-      : { front: card.sample ? card.front : photo, extra: '', closeup: false, manual: false };
-    const revision = crypto.randomUUID();
-    const part = target.kind === 'extra' ? evidencePart(card.estimate?.result.nextPhoto) : 'front';
-    const shot = {
-      id: revision + '-' + target.kind, revision, part, code: card.code, sample: card.sample,
-      image: photo || (target.kind === 'front' && card.sample ? card.front : ''), at: new Date().toISOString(),
-    };
-    const revised = {
-      ...card, ...change, revision, error: '', estimate: null, photoSlot: target.kind, photoPart: part,
-      history: [...(card.history || []), shot],
-    };
-    patchCard(card.id, revised);
+    if (staleIndex >= 0) {
+      candidates = candidates.map((candidate, position) => position === staleIndex ? { ...candidate, choice: null } : candidate);
+      update({ pending: { ...batch, candidates } });
+      selectCandidate(staleIndex, candidates);
+      setReviewError('更新先のカードを確認し直してください。元のカードは変更していません。');
+      return;
+    }
+
+    let cards = [...originalCards];
+    const requested = [];
+    const finalized = candidates.map(candidate => {
+      const { choice, front, legacyCard, ...detection } = candidate;
+      let card;
+      if (choice.kind === 'replace') {
+        const old = cards.find(item => item.id === choice.targetId);
+        card = replaceCardPhoto(old, candidate.front, 'front', candidate);
+        cards = cards.map(item => item.id === old.id ? card : item);
+      } else {
+        card = newCard(candidate, batch.id, choice.kind === 'exclude');
+        cards.push(card);
+      }
+      if (!card.excluded && !card.estimate && !card.applied) requested.push(card);
+      return { ...detection, choice, cardId: card.id };
+    });
+    update({ cards, pending: null, batches: [...draft.current.batches, { ...batch, candidates: finalized }] });
+    setReplaceChoice('');
+    setAcknowledged(false);
     setStep('results');
-    action.run(() => assess(revised));
+    runAssessments(requested);
   }
-  function chooseOriginal(photo, sample) {
-    if (draft.current.cards.length && !window.confirm('現在の候補一覧を新しい写真に切り替えますか？ 保存済みの査定は一覧から開けます。')) return;
-    update({ original: photo, sample, cards: [], reviewed: false });
-    setStep('confirm');
+
+  function selectCapture(kind, card, event) {
+    const intent = { kind, id: card.id, revision: card.revision };
+    returnCard.current = {
+      id: card.id, kind, offset: event.currentTarget.getBoundingClientRect().top,
+    };
+    targetRef.current = intent;
+    setTarget(intent);
+    setPicked(null);
+    setAcknowledged(false);
+    setStep(card.sample ? 'sample-evidence' : 'evidence');
+    if (!card.sample) window.scrollTo(0, 0);
   }
+
+  function goBackToCard() {
+    targetRef.current = null;
+    setTarget(null);
+    setPicked(null);
+    setAcknowledged(false);
+    setStep('results');
+  }
+
+  async function reviewEvidence(photo, card, intent) {
+    if (targetRef.current !== intent) return;
+    const sample = card.sample;
+    let candidate = sample ? { kind: 'card', sample, code: card.code, identifier: cardName(card, '') } : null;
+    let front = photo;
+    let ambiguous = false;
+    let manual = !sample;
+    if (!sample) {
+      try {
+        const found = await api('/cards/detect', { token, method: 'POST', data: { photo, sample: false } });
+        manual = found.mode === 'manual';
+        const relevant = found.cards.filter(item => item.kind !== 'other');
+        ambiguous = relevant.length > 1;
+        const single = ambiguous ? null : relevant[0] || found.cards[0];
+        if (single && !manual) {
+          candidate = { ...single, sample: false };
+          if (intent.kind === 'front' && candidate.kind !== 'other') front = await cropPhoto(photo, candidate);
+        }
+      } catch {
+        // An unreadable shot still needs the user to verify its subject before use.
+      }
+    }
+    if (targetRef.current !== intent) return;
+    setAcknowledged(false);
+    setPicked({ photo, front, candidate, manual, ambiguous, sample });
+    setStep('confirm-evidence');
+  }
+
+  function applyEvidence() {
+    const card = draft.current.cards.find(item => item.id === target?.id);
+    if (!card || card.revision !== target.revision || card.applied || card.withdrawn || !picked) return;
+    const match = picked.ambiguous ? 'multiple' : compareCard(card, picked.candidate);
+    if (match !== 'same' && !(match === 'unknown' && acknowledged)) return;
+    const changed = replaceCardPhoto(card, target.kind === 'extra' ? picked.photo : picked.front, target.kind, {
+      identifier: picked.candidate?.identifier, manual: picked.manual,
+    });
+    patchCard(card.id, changed);
+    goBackToCard();
+    runAssessments([changed]);
+  }
+
   function submit(estimate) {
     return action.run(async () => {
-      await api('/trades', { token, method: 'POST', data: { estimateId: estimate.id } });
       const card = draft.current.cards.find(item => item.estimate?.id === estimate.id);
+      try {
+        await api('/trades', { token, method: 'POST', data: { estimateId: estimate.id, revision: estimate.revision } });
+      } catch (error) {
+        if (error.status === 410 && card) forgetWithdrawn(card.id);
+        throw error;
+      }
       if (card) patchCard(card.id, { applied: true });
       jump('/trades' + tradePaths(next));
     });
   }
-  const back = next ? checkoutPath(next) + '?method=balance' : '/trades';
-  const titles = { loading: 'カードを写真査定', capture: 'カードを撮る', confirm: '写真を確認', review: '写っているカードを確認', results: 'カードごとの査定結果', evidence: 'このカードを撮る', 'confirm-evidence': 'このカードの写真を確認' };
-  const selectedCard = view.cards[index];
+
+  const batch = view.pending;
+  const selectedCard = batch?.candidates[index];
   const evidenceCard = view.cards.find(card => card.id === target?.id);
-  const sampleCorner = target?.kind === 'extra' && evidenceCard?.sample ? sampleCorners[evidenceCard.code] : undefined;
-  const done = view.cards.filter(card => !card.excluded && card.estimate).length;
-  const total = view.cards.filter(card => !card.excluded).length;
+  const sampleImage = target?.kind === 'extra' && evidenceCard?.sample ? sampleCorners[evidenceCard.code] : evidenceCard?.front;
   const sampleCapture = step === 'sample-camera' || (user.demo && step === 'capture');
+  const isCamera = sampleCapture || step === 'sample-evidence';
+  const hasOld = view.cards.length > 0 || view.batches.length > 0;
+  const oldCards = view.cards.filter(card => !card.excluded && !card.applied && !card.withdrawn && Boolean(card.sample) === Boolean(selectedCard?.sample) &&
+    !batch?.candidates.some(candidate => candidate.id !== selectedCard?.id && candidate.choice?.targetId === card.id));
+  const replacement = oldCards.find(card => card.id === replaceChoice);
+  const replacementMatch = replacement ? compareCard(replacement, selectedCard) : '';
+  const retakeMatch = evidenceCard && picked ? picked.ambiguous ? 'multiple' : compareCard(evidenceCard, picked.candidate) : '';
+  const groups = Object.fromEntries(resultGroups.map(([id]) => [id, []]));
+  for (const [position, card] of view.cards.entries()) {
+    const status = queued.has(card.id) ? ['progress', '査定待ち'] : resultState(card, working);
+    groups[status[0]].push({ card, position, label: status[1] });
+  }
+  const statesById = new Map(Object.values(groups).flat().map(row => [row.card.id, row.label]));
+  const done = view.cards.filter(card => !card.excluded && !card.withdrawn && (card.estimate || card.applied)).length;
+  const total = view.cards.filter(card => !card.excluded && !card.withdrawn).length;
+  const titles = {
+    loading: 'カードを写真査定', capture: 'カードを撮る', confirm: '写真を確認',
+    review: '写っているカードを確認', results: 'カードごとの査定結果',
+    evidence: 'このカードを撮る', 'confirm-evidence': 'このカードの写真を確認',
+  };
+
   function cancelSample() {
     if (!user.demo) setStep('capture');
-    else if (view.original) setStep(view.reviewed ? 'results' : 'confirm');
+    else if (batch) resumeBatch(batch);
+    else if (hasOld) setStep('results');
     else jump(back);
   }
 
   return <section className="narrow stack appraisal">
-    {!sampleCapture && step !== 'sample-evidence' &&
-      <PageTitle title={titles[step]} back={back} backLabel={next ? '購入手続きへ戻る' : '下取り一覧へ'} />}
-    {!sampleCapture && step !== 'sample-evidence' && <PurchaseSource next={next} />}
+    {!isCamera && <PageTitle title={titles[step]} back={back} backLabel={next ? '購入手続きへ戻る' : '下取り一覧へ'} />}
+    {!isCamera && <PurchaseSource next={next} balance={user.balance} />}
     <Note error>{storageError}</Note>
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
-    {sampleCapture && <SampleCamera key="sample-overview" title="カードを撮る"
-      source={<PurchaseSource next={next} compact />}
+    {step === 'capture' && !hasOld && !batch && <AppraisalIntake demo={user.demo} gemini={settings?.gemini} />}
+    {sampleCapture && <SampleCamera key="sample-overview" title={hasOld ? '別の全体写真を撮る' : 'カードを撮る'}
+      source={<PurchaseSource next={next} balance={user.balance} compact />}
       instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleTable} onCancel={cancelSample}
       onUse={() => chooseOriginal(sampleTable, true)} />}
     {step === 'capture' && !user.demo && <>
-      <p>複数のカードを撮るときは、重ならないように並べてください。</p>
+      <p>1枚の写真に最大4枚まで。カードが重ならないように並べてください。</p>
       <Capture onPhoto={file => action.run(async () => chooseOriginal(await photoData(file), false))}
         onSample={() => setStep('sample-camera')} busy={action.pending} />
-      {view.original && <Button variant="secondary" onClick={() => setStep(view.reviewed ? 'results' : 'confirm')}>撮影済みの写真へ戻る</Button>}
+      {batch && <Button variant="secondary" onClick={() => resumeBatch(batch)}>撮影済みの写真へ戻る</Button>}
+      {hasOld && <Button variant="secondary" onClick={() => setStep('results')}>結果へ戻る</Button>}
     </>}
-    {step === 'confirm' && <section className="panel stack">
-      <CandidatePhoto original={view.original} cards={[]} />
-      <p>{view.sample ? 'サンプル写真の中からカードを確認します。' : 'カードの表面と四隅が写っているか確認してください。'}</p>
+    {step === 'confirm' && batch && <section className="panel stack">
+      <CandidatePhoto original={batch.original} cards={[]} />
+      <p>{hasOld ? '前の写真で確認したカードを残したまま、この写真のカードを選びます。' : batch.sample ? 'サンプル写真の中からカードを確認します。' : 'カードの表面と四隅が写っているか確認してください。'}</p>
       <div className="actions">
         <Button variant="secondary" disabled={action.pending} onClick={() => setStep('capture')}>撮影へ戻る</Button>
         <Button disabled={action.pending} onClick={startReview}>{action.pending ? 'カードを検出中…' : 'この写真でカードを検出'}</Button>
+        {hasOld && <Button variant="secondary" disabled={action.pending} onClick={() => setStep('results')}>結果へ戻る</Button>}
       </div>
     </section>}
     {step === 'review' && selectedCard && <section className="panel stack">
-      <div className="line"><h2>候補 {index + 1} / {view.cards.length}</h2><span className="pill gray">{view.sample ? 'サンプル' : selectedCard.manual ? '運営確認候補' : '検出候補'}</span></div>
-      <CandidatePhoto original={view.original} cards={view.cards} selected={index} />
-      <h3>{selectedCard.identifier || 'カード ' + (index + 1)}</h3>
+      <div className="line"><h2>候補 {index + 1} / {batch.candidates.length}</h2><span className="pill gray">{batch.sample ? 'サンプル' : selectedCard.manual ? '運営確認候補' : '検出候補'}</span></div>
+      <CandidatePhoto original={batch.original} cards={batch.candidates.map(candidate => ({ ...candidate, excluded: candidate.choice?.kind === 'exclude' }))} selected={index} />
+      <h3>{cardName(selectedCard, 'カード ' + (index + 1))}</h3>
       {selectedCard.kind !== 'card' && <Note>{selectedCard.kind === 'other' ? 'トレカ対象外の可能性があります。' : '写真だけでは種類を確認できません。'}</Note>}
       <p>{selectedCard.features} {selectedCard.condition}</p>
+      <Note error>{reviewError}</Note>
       <div className="actions">
-        <Button variant="secondary" onClick={() => index > 0 ? setIndex(index - 1) : setStep('confirm')}>前へ戻る</Button>
-        <Button variant="secondary" onClick={() => confirmCard(true)}>この候補を除外</Button>
-        <Button onClick={() => confirmCard(false)}>このカードを確認</Button>
+        <Button variant="secondary" onClick={() => index > 0 ? selectCandidate(index - 1) : setStep('confirm')}>前へ戻る</Button>
+        <Button variant="secondary" onClick={() => confirmCandidate({ kind: 'exclude' })}>この候補を除外</Button>
+        <Button onClick={() => confirmCandidate({ kind: 'add' })}>{hasOld ? '別のカードとして追加' : 'このカードを確認'}</Button>
       </div>
+      {oldCards.length > 0 && <details className="replace-card-select" key={selectedCard.id}>
+        <summary>既存カードの写真を更新</summary>
+        <label className="field"><span>更新するカード</span>
+          <select value={replaceChoice} onChange={event => { setReplaceChoice(event.target.value); setAcknowledged(false); }}>
+            <option value="">カードを選択</option>
+            {oldCards.map(card => <option value={card.id} key={card.id}>{cardName(card)} · 登録 {view.cards.indexOf(card) + 1}</option>)}
+          </select>
+        </label>
+        {replacement && <div className="stack">
+          <PhotoComparison card={replacement} nextPhoto={selectedCard.front} nextIdentifier={selectedCard.identifier} />
+          <Note error={replacementMatch !== 'unknown'}>{compareWarnings[replacementMatch]}</Note>
+          {replacementMatch === 'unknown' && <SameCardCheck checked={acknowledged} onChange={setAcknowledged} />}
+          <Button disabled={replacementMatch !== 'same' && !(replacementMatch === 'unknown' && acknowledged)}
+            onClick={() => confirmCandidate({ kind: 'replace', targetId: replacement.id, revision: replacement.revision, acknowledged })}>このカードを更新候補にする</Button>
+        </div>}
+      </details>}
     </section>}
     {step === 'results' && <>
-      <div className="line"><p role="status">写真の確認 {done} / {total}件</p><Button variant="secondary" disabled={action.pending} onClick={() => { setIndex(0); setStep('review'); }}>候補一覧に戻る</Button></div>
+      <p role="status">写真の確認 {done} / {total}件</p>
+      <div className="actions">
+        <Button variant="secondary" disabled={action.pending} onClick={() => batch ? resumeBatch(batch) : setStep('capture')}>
+          {batch ? '追加写真の確認を続ける' : '別の全体写真を追加'}
+        </Button>
+        <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定を開く</LinkButton>
+      </div>
+      {view.batches.map((item, position) => <details className="batch-preview" key={item.id} open={position === view.batches.length - 1}>
+        <summary>全体写真 {position + 1} · {item.candidates.length}候補</summary>
+        <CandidatePhoto original={item.original} cards={item.candidates.map(candidate => ({
+          ...candidate, excluded: candidate.choice.kind === 'exclude', status: statesById.get(candidate.cardId),
+        }))} />
+        <ol className="batch-progress">
+          {item.candidates.map(candidate => <li key={candidate.id}>
+            <span>{cardName(candidate, 'カード候補')}</span>
+            <strong>{statesById.get(candidate.cardId) || '確認済み'}</strong>
+          </li>)}
+        </ol>
+      </details>)}
       <p className="muted">写真で確認できる特徴を記録します。概算はサンプル価格表にあるカードで表示します。</p>
-      {view.cards.map((card, i) => <article key={card.id} className="panel stack appraisal-result">
-        <div className="line">
-          <h2>{card.identifier || 'カード ' + (i + 1)}</h2>
-          <span className="pill">{card.excluded ? '除外済み' : working === card.id ? '確認中…' : card.applied ? '申込み済み' : card.estimate?.id ? '保存済み' : '確認中の候補'}</span>
-        </div>
-        {!card.excluded && <>
-          <div className="appraisal-photos"><CardPicture card={card} />{card.extra && <CardPicture card={card} extra />}</div>
-          {card.estimate && <ResultText result={card.estimate.result} range={card.estimate.range} identifier={card.identifier} />}
-          <CardEvidenceHistory evidence={card.history} />
-          <Note error>{card.error}</Note>
-          {!card.applied && <div className="actions">
-            {!card.estimate?.id && (card.error || !card.estimate) && <Button disabled={action.pending} onClick={() => action.run(() => assess(card))}>このカードを査定</Button>}
-            {card.estimate?.result.route === 'more_photo' && <Button disabled={action.pending} onClick={() => selectCapture('extra', card)}>指定箇所を撮る</Button>}
-            <Button variant="secondary" disabled={action.pending} onClick={() => selectCapture('front', card)}>このカードを撮り直す</Button>
-            {card.estimate?.id && <Button disabled={action.pending} onClick={() => submit(card.estimate)}>下取りを申し込む</Button>}
-          </div>}
-        </>}
-      </article>)}
-      <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定を開く</LinkButton>
+      {resultGroups.map(([groupId, label]) => groups[groupId].length > 0 && <section key={groupId} className="stack appraisal-result-group" aria-label={label}>
+        <h2>{label}</h2>
+        {groups[groupId].map(({ card, position, label: status }) => <article key={card.id} className="panel stack appraisal-result" id={'appraisal-card-' + card.id} tabIndex={-1}>
+          <div className="line">
+            <h3 className="appraisal-result-title" tabIndex={-1}>{cardName(card, 'カード ' + (position + 1))}</h3>
+            <span className="pill">{status}</span>
+          </div>
+          {!card.excluded && !card.withdrawn && <>
+            <div className="appraisal-photos"><CardPicture card={card} />{card.extra && <CardPicture card={card} extra />}</div>
+            {card.estimate && <ResultText result={card.estimate.result} range={card.estimate.range} identifier={card.identifier}
+              previousEvidence={card.history?.findLast(shot => shot.revision !== card.revision && shot.result)} />}
+            <CardEvidenceHistory evidence={card.history} />
+            <Note error>{card.error}</Note>
+            {!card.applied && <div className="actions">
+              {(card.error || !card.estimate) && <Button disabled={action.pending} onClick={() => runAssessments([card])}>このカードを査定</Button>}
+              {card.estimate?.result.route === 'more_photo' && <Button data-retake="extra" disabled={action.pending} onClick={event => selectCapture('extra', card, event)}>指定箇所を撮る</Button>}
+              <Button variant="secondary" data-retake="front" disabled={action.pending} onClick={event => selectCapture('front', card, event)}>このカードを撮り直す</Button>
+              {card.estimate?.id && <Button disabled={action.pending} onClick={() => submit(card.estimate)}>下取りを申し込む</Button>}
+            </div>}
+          </>}
+        </article>)}
+      </section>)}
     </>}
     {step === 'sample-evidence' && evidenceCard && <SampleCamera key={evidenceCard.id + target.kind}
-      source={<PurchaseSource next={next} compact />}
+      source={<PurchaseSource next={next} balance={user.balance} compact />}
       title={target.kind === 'extra' ? '指定箇所を撮る' : 'このカードを撮り直す'}
-      subject={evidenceCard.identifier || '選択したカード'}
+      subject={cardName(evidenceCard)}
       instruction={target.kind === 'extra' ? evidenceCard.estimate?.result.nextPhoto : 'このカードの表面と四隅を枠に入れてください。'}
-      photo={sampleCorner} photoAlt="このカードの右上の角を撮ったサンプル写真"
-      onCancel={() => setStep('results')} onUse={() => applyEvidence(sampleCorner || '')}>
-      {!sampleCorner && <CardPicture card={evidenceCard} />}
+      photo={sampleImage} photoAlt={target.kind === 'extra' ? 'このカードの右上の角を撮ったサンプル写真' : 'このカードの表面を撮ったサンプル写真'}
+      onCancel={goBackToCard} onUse={() => reviewEvidence(sampleImage || '', evidenceCard, target)}>
+      {!sampleImage && <CardPicture card={evidenceCard} />}
     </SampleCamera>}
     {step === 'evidence' && evidenceCard && <>
       <section className="panel stack">
-        <h2>{evidenceCard.identifier || '選択したカード'}</h2>
+        <h2>{cardName(evidenceCard)}</h2>
         {target.kind === 'extra' && <p className="capture-guide">{evidenceCard.estimate?.result.nextPhoto}</p>}
         <CardPicture card={evidenceCard} />
       </section>
-      <Capture busy={action.pending}
-        onPhoto={file => action.run(async () => { setPicked(await photoData(file)); setStep('confirm-evidence'); })} />
-      <Button variant="secondary" onClick={() => setStep('results')}>結果へ戻る</Button>
+      <Capture busy={action.pending} onPhoto={file => action.run(async () => reviewEvidence(await photoData(file), evidenceCard, target))} />
+      {action.pending && <p role="status">新しい写真のカードを確認しています…</p>}
+      <Button variant="secondary" onClick={goBackToCard}>結果へ戻る</Button>
     </>}
-    {step === 'confirm-evidence' && evidenceCard && <section className="panel stack">
-      <img className="appraisal-evidence" src={picked} alt="確認する撮影写真" />
+    {step === 'confirm-evidence' && evidenceCard && picked && <section className="panel stack">
+      <PhotoComparison card={evidenceCard} nextPhoto={picked.photo} nextIdentifier={picked.candidate?.identifier}
+        newLabel={target.kind === 'extra' ? '新しい追加写真' : '新しい表面写真'} />
+      {retakeMatch === 'same' ? <Note>識別候補が一致しています。同じ現物か確認してください。</Note>
+        : <Note error={retakeMatch !== 'unknown'}>{compareWarnings[retakeMatch]}</Note>}
+      {retakeMatch === 'unknown' && <SameCardCheck checked={acknowledged} onChange={setAcknowledged} />}
       <div className="actions">
-        <Button variant="secondary" onClick={() => setStep('evidence')}>撮影へ戻る</Button>
-        <Button onClick={() => applyEvidence(picked)} disabled={action.pending}>このカードの写真を確認する</Button>
+        <Button variant="secondary" onClick={() => setStep(evidenceCard.sample ? 'sample-evidence' : 'evidence')}>撮影へ戻る</Button>
+        <Button variant="secondary" onClick={goBackToCard}>更新せず結果へ戻る</Button>
+        {['different', 'multiple'].includes(retakeMatch) && target.kind === 'front' &&
+          <Button variant="secondary" onClick={() => {
+            if (!chooseOriginal(picked.photo, picked.sample)) return;
+            targetRef.current = null;
+            returnCard.current = null;
+            setTarget(null);
+            setPicked(null);
+          }}>別の全体写真として追加</Button>}
+        <Button onClick={applyEvidence} disabled={action.pending || (retakeMatch !== 'same' && !(retakeMatch === 'unknown' && acknowledged))}>
+          {target.kind === 'extra' ? '同じカードの追加写真を保存する' : '同じカードの写真に更新する'}
+        </Button>
       </div>
     </section>}
     <Note error>{action.error}</Note>
   </section>;
+}
+
+function SameCardCheck({ checked, onChange }) {
+  return <label className="same-card-check">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />
+    同じカードの写真だと確認しました
+  </label>;
+}
+
+function PhotoComparison({ card, nextPhoto, nextIdentifier, newLabel = '新しい写真' }) {
+  return <div className="photo-comparison">
+    <figure>
+      <figcaption>元のカード · {cardName(card, '識別情報なし')}</figcaption>
+      <CardPicture card={card} />
+    </figure>
+    <figure>
+      <figcaption>{newLabel} · {nextIdentifier || '識別情報なし'}</figcaption>
+      {nextPhoto && <img className="appraisal-evidence" src={nextPhoto} alt={newLabel} />}
+    </figure>
+  </div>;
 }
 
 function SavedPhoto({ item, token, extra, evidence, trade = false }) {
@@ -477,10 +813,15 @@ export function CardEvidenceHistory({ evidence, item, token, trade }) {
   const [open, setOpen] = useState(false);
   if (!evidence?.length) return null;
   const latestByPart = new Map(evidence.map(shot => [shot.part, shot.id]));
+  const chronological = [...evidence].reverse();
+  const latest = chronological.filter(shot => latestByPart.get(shot.part) === shot.id);
+  const older = chronological.filter(shot => latestByPart.get(shot.part) !== shot.id);
   return <details className="evidence-history" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>このカードの撮影履歴（{evidence.length}枚）</summary>
-    {open && <ul className="evidence-history-list">
-      {[...evidence].reverse().map(shot => <li key={shot.id}>
+    {open && <>
+      <p className="muted">撮影済みの部位ごとに、最新の写真を先に表示します。</p>
+      <ul className="evidence-history-list">
+      {[...latest, ...older].map(shot => <li key={shot.id}>
         <div className="line">
           <strong>{evidenceParts[shot.part] || '追加写真'}</strong>
           <small>{latestByPart.get(shot.part) === shot.id ? 'この部位の最新' : '過去の撮影'} · {tstamp(shot.at)}</small>
@@ -492,18 +833,62 @@ export function CardEvidenceHistory({ evidence, item, token, trade }) {
           : item && <SavedPhoto item={item} token={token} evidence={shot} trade={trade} />}
         {shot.result && <p>{routeTitle[shot.result.route]}{shot.result.condition && ' · ' + shot.result.condition}</p>}
       </li>)}
-    </ul>}
+      </ul>
+    </>}
   </details>;
 }
 
-export function SavedAppraisals({ token, settings, next }) {
+export function SavedAppraisals({ token, settings, next, user }) {
   const load = useLoad(() => api('/estimates', { token }), [token]);
   const action = useAction();
+  const [confirm, setConfirm] = useState('');
+  const [notice, setNotice] = useState('');
+  const [withdrawn, setWithdrawn] = useState([]);
+  function withdraw(item) {
+    action.run(async () => {
+      setNotice('');
+      try {
+        await api('/estimates/' + encodeURIComponent(item.id) + '/withdraw', {
+          token, method: 'POST', data: { revision: item.revision },
+        });
+      } catch (error) {
+        if (error.status === 409) load.refresh();
+        throw error;
+      }
+      setWithdrawn(ids => [...ids, item.id]);
+      setConfirm('');
+      setNotice('査定を取り下げました。');
+      load.refresh();
+      if (user?.id) {
+        await draftStorage(user.id + ':' + (item.source_listing || ''), saved => {
+          if (!saved) return;
+          return { ...saved, cards: saved.cards.filter(card => card.replaceID !== item.id && card.estimate?.id !== item.id) };
+        }).catch(() => setNotice('査定を取り下げました。この端末に表示が残る場合は、査定画面を開き直してください。'));
+      }
+    });
+  }
+  function apply(item) {
+    action.run(async () => {
+      setNotice('');
+      try {
+        await api('/trades', { token, method: 'POST', data: { estimateId: item.id, revision: item.revision } });
+      } catch (error) {
+        if (error.status === 409 || error.status === 410) load.refresh();
+        throw error;
+      }
+      jump('/trades' + tradePaths(item.source_listing || next));
+    });
+  }
   return <section className="narrow stack">
     <PageTitle title="保存した査定" back={'/trades' + tradePaths(next)} backLabel="下取り一覧へ" />
-    <PurchaseSource next={next} />
-    <Pending load={load}>{items => items.length ? items.map(item => {
+    <PurchaseSource next={next} balance={user?.balance} />
+    {notice && <p role="status" className="note">{notice}</p>}
+    <Pending load={load}>{items => {
+      const visible = items.filter(item => !withdrawn.includes(item.id));
+      return visible.length ? visible.map(item => {
       const entry = settings.catalog[item.catalog_code];
+      const previous = item.evidence?.findLast(shot =>
+        (shot.revision || shot.id.replace(/-(front|extra)$/, '')) !== item.revision && shot.result);
       return <article className="panel stack" key={item.id}>
         <h2>{item.result.identifier || entry?.name || item.catalog_code}</h2>
         <div className="appraisal-photos">
@@ -511,14 +896,21 @@ export function SavedAppraisals({ token, settings, next }) {
           {item.has_extra_image && <SavedPhoto item={item} token={token} extra />}
           {item.result.mode === 'demo' && <CardPicture card={{ code: item.catalog_code, sample: true }} />}
         </div>
-        <ResultText result={item.result} range={item.result.route === 'estimate' && entry?.low != null && [entry.low, entry.high]} />
+        <ResultText result={item.result} range={item.result.route === 'estimate' && entry?.low != null && [entry.low, entry.high]} previousEvidence={previous} />
         <CardEvidenceHistory evidence={item.evidence} item={item} token={token} />
-        <Button disabled={action.pending} onClick={() => action.run(async () => {
-          await api('/trades', { token, method: 'POST', data: { estimateId: item.id } });
-          jump('/trades' + tradePaths(item.source_listing || next));
-        })}>下取りを申し込む</Button>
+        {confirm === item.id ? <div className="appraisal-changes">
+          <p>このカードの保存済み査定と、その査定に保存された写真を取り下げます。</p>
+          <div className="actions">
+            <Button variant="secondary" disabled={action.pending} onClick={() => setConfirm('')}>やめる</Button>
+            <Button variant="secondary danger" disabled={action.pending} onClick={() => withdraw(item)}>取り下げる</Button>
+          </div>
+        </div> : <div className="actions">
+          <Button disabled={action.pending} onClick={() => apply(item)}>下取りを申し込む</Button>
+          <Button variant="secondary danger" disabled={action.pending} onClick={() => setConfirm(item.id)}>この査定を取り下げる</Button>
+        </div>}
       </article>;
-    }) : <p className="empty">保存中の査定はありません。</p>}</Pending>
+      }) : <p className="empty">保存中の査定はありません。</p>;
+    }}</Pending>
     <Note error>{action.error}</Note>
   </section>;
 }

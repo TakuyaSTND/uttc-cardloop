@@ -14,7 +14,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	var data struct {
 		Code, Photo, ExtraPhoto, SourceListing, SaveKey, ReplaceID, Identifier string
 		ExpectedRevision, PhotoSlot, PhotoPart                                 string
-		Sample, SampleCloseup, Manual                                          bool
+		Sample, SampleCloseup, Manual, RetainPending                           bool
 	}
 	if err := input(w, r, &data); err != nil {
 		return err
@@ -57,7 +57,8 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	}
 	id := ""
 	revision := ""
-	if result.Route != "more_photo" {
+	pending := result.Route == "more_photo"
+	if !pending || data.RetainPending {
 		id = newToken()
 		revision = field(data.SaveKey, 80)
 		if revision == "" {
@@ -82,26 +83,30 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 			id = data.ReplaceID
 			err = a.replaceEstimate(r.Context(), u, id, estimateRevision{
 				code: data.Code, front: data.Photo, extra: data.ExtraPhoto, amount: amount, result: string(serialized),
-				revision: revision, expected: data.ExpectedRevision, evidence: string(history),
+				revision: revision, expected: data.ExpectedRevision, evidence: string(history), pending: pending,
 			})
 		} else if u.Demo {
-			_, err = a.db.ExecContext(r.Context(), `INSERT INTO demo_estimates(id,account_id,catalog_code,amount,result,source_listing,current_revision,evidence_history)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`, id, u.ID, data.Code, amount, string(serialized), field(data.SourceListing, 80), revision, string(history))
+			_, err = a.db.ExecContext(r.Context(), `INSERT INTO demo_estimates(id,account_id,catalog_code,amount,result,source_listing,current_revision,evidence_history,pending_photo)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`, id, u.ID, data.Code, amount, string(serialized), field(data.SourceListing, 80), revision, string(history), pending)
 		} else {
-			_, err = a.db.ExecContext(r.Context(), `INSERT INTO estimates(id,account_id,catalog_code,image,extra_image,amount,result,source_listing,current_revision,evidence_history)
-    VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`, id, u.ID, data.Code, data.Photo, data.ExtraPhoto, amount, string(serialized), field(data.SourceListing, 80), revision, string(history))
+			_, err = a.db.ExecContext(r.Context(), `INSERT INTO estimates(id,account_id,catalog_code,image,extra_image,amount,result,source_listing,current_revision,evidence_history,pending_photo)
+    VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`, id, u.ID, data.Code, data.Photo, data.ExtraPhoto, amount, string(serialized), field(data.SourceListing, 80), revision, string(history), pending)
 		}
 		if err != nil {
 			return err
 		}
 		// Retries with the same revision use the saved observation and amount range.
-		estimateQuery := "SELECT result,catalog_code,current_revision FROM estimates WHERE id=$1 AND account_id=$2"
+		estimateQuery := "SELECT result,catalog_code,current_revision,pending_photo,withdrawn_at FROM estimates WHERE id=$1 AND account_id=$2"
 		if u.Demo {
-			estimateQuery = "SELECT result,catalog_code,current_revision FROM demo_estimates WHERE id=$1 AND account_id=$2"
+			estimateQuery = "SELECT result,catalog_code,current_revision,pending_photo,withdrawn_at FROM demo_estimates WHERE id=$1 AND account_id=$2"
 		}
 		var code, savedRevision string
-		if err := a.db.QueryRowContext(r.Context(), estimateQuery, id, u.ID).Scan(&serialized, &code, &savedRevision); err != nil {
+		var withdrawnAt sql.NullTime
+		if err := a.db.QueryRowContext(r.Context(), estimateQuery, id, u.ID).Scan(&serialized, &code, &savedRevision, &pending, &withdrawnAt); err != nil {
 			return err
+		}
+		if withdrawnAt.Valid {
+			return rejected(410, "この査定は取り下げ済みです。")
 		}
 		if savedRevision != "" && savedRevision != revision {
 			return rejected(409, "別の撮影結果がすでに保存されています。結果を開き直してください。")
@@ -115,12 +120,17 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		}
 		revision = savedRevision
 	}
-	return jsonResponse(w, 201, map[string]any{"id": id, "revision": revision, "result": result, "range": priceRange})
+	draftID := ""
+	if pending {
+		draftID, id = id, ""
+	}
+	return jsonResponse(w, 201, map[string]any{"id": id, "draftId": draftID, "revision": revision, "result": result, "range": priceRange})
 }
 
 type estimateRevision struct {
 	code, front, extra, result, revision, expected, evidence string
 	amount                                                   int
+	pending                                                  bool
 }
 
 func (a *app) replaceEstimate(ctx context.Context, u account, id string, photo estimateRevision) error {
@@ -133,13 +143,18 @@ func (a *app) replaceEstimate(ctx context.Context, u account, id string, photo e
       WHEN current_revision='' AND jsonb_array_length(evidence_history)=0 THEN
       jsonb_build_array(jsonb_build_object('id','legacy-front','part','front','code',catalog_code,'sample',true,'at',created_at,'result',result)) || $8::jsonb
       ELSE evidence_history || $8::jsonb END,
+    pending_photo=CASE WHEN current_revision=$6 THEN pending_photo ELSE $9 END,
     current_revision=$6
-    WHERE id=$1 AND account_id=$2 AND status='saved' AND ($7='' OR current_revision IN ('',$6,$7))`,
-			id, u.ID, photo.code, photo.amount, photo.result, photo.revision, photo.expected, photo.evidence)
+    WHERE id=$1 AND account_id=$2 AND withdrawn_at IS NULL AND status='saved' AND ($7='' OR current_revision IN ('',$6,$7))`,
+			id, u.ID, photo.code, photo.amount, photo.result, photo.revision, photo.expected, photo.evidence, photo.pending)
 		if err != nil {
 			return err
 		}
 		if rows, err := changed.RowsAffected(); err != nil || rows != 1 {
+			var withdrawnAt sql.NullTime
+			if err := a.db.QueryRowContext(ctx, "SELECT withdrawn_at FROM demo_estimates WHERE id=$1 AND account_id=$2", id, u.ID).Scan(&withdrawnAt); err == nil && withdrawnAt.Valid {
+				return rejected(410, "この査定は取り下げ済みです。")
+			}
 			return rejected(409, "査定がすでに更新または申込みされています。結果を開き直してください。")
 		}
 		return nil
@@ -149,16 +164,20 @@ func (a *app) replaceEstimate(ctx context.Context, u account, id string, photo e
 		var previousFront, previousExtra sql.NullString
 		var previousResult []byte
 		var created time.Time
+		var withdrawnAt sql.NullTime
 		err := tx.QueryRowContext(ctx, `SELECT current_revision,catalog_code,
       CASE WHEN current_revision='' THEN image END,CASE WHEN current_revision='' THEN extra_image END,
-      CASE WHEN current_revision='' THEN result END,created_at
+      CASE WHEN current_revision='' THEN result END,created_at,withdrawn_at
       FROM estimates WHERE id=$1 AND account_id=$2 FOR UPDATE`, id, u.ID).
-			Scan(&latest, &code, &previousFront, &previousExtra, &previousResult, &created)
+			Scan(&latest, &code, &previousFront, &previousExtra, &previousResult, &created, &withdrawnAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", rejected(404, "査定結果が見つかりません。")
 		}
 		if err != nil {
 			return "", err
+		}
+		if withdrawnAt.Valid {
+			return "", rejected(410, "この査定は取り下げ済みです。")
 		}
 		var applied bool
 		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM trades WHERE id=$1)", id).Scan(&applied); err != nil {
@@ -187,8 +206,8 @@ func (a *app) replaceEstimate(ctx context.Context, u account, id string, photo e
 			baseline = []byte("[]")
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE estimates SET catalog_code=$2,image=NULLIF($3,''),extra_image=NULLIF($4,''),amount=$5,result=$6,
-     evidence_history=evidence_history || $8::jsonb || $9::jsonb,current_revision=$7 WHERE id=$1`,
-			id, photo.code, photo.front, photo.extra, photo.amount, photo.result, photo.revision, string(baseline), photo.evidence)
+     evidence_history=evidence_history || $8::jsonb || $9::jsonb,current_revision=$7,pending_photo=$10 WHERE id=$1`,
+			id, photo.code, photo.front, photo.extra, photo.amount, photo.result, photo.revision, string(baseline), photo.evidence, photo.pending)
 		return id, err
 	})
 	return err
@@ -210,6 +229,7 @@ type trade struct {
 	InspectionNote string          `json:"inspection_note"`
 	ReturnPhase    string          `json:"return_phase"`
 	Evidence       json.RawMessage `json:"evidence"`
+	Revision       string          `json:"revision"`
 }
 
 const tradeJoin = ` FROM trades t JOIN estimates e ON e.id=t.id JOIN accounts a ON a.id=e.account_id`
@@ -218,14 +238,14 @@ const estimateHistory = `COALESCE((SELECT jsonb_agg(photo.value - 'image' ORDER 
 const demoEstimateHistory = `COALESCE((SELECT jsonb_agg(photo.value - 'image' ORDER BY photo.ordinality)
  FROM jsonb_array_elements(evidence_history) WITH ORDINALITY AS photo(value, ordinality)), '[]'::jsonb)`
 const tradeSelect = `SELECT t.id,t.status,t.final_amount,t.created_at,e.account_id,e.catalog_code,e.amount,e.result,a.name,e.image IS NOT NULL,e.extra_image IS NOT NULL,e.source_listing,
- t.inspection_note,''::text,` + estimateHistory + tradeJoin
+ t.inspection_note,''::text,` + estimateHistory + `,e.current_revision` + tradeJoin
 const demoTradeSelect = `SELECT id,status,final_amount,created_at,account_id,catalog_code,amount,result,'デモユーザー',false,false,source_listing,
- inspection_note,return_phase,` + demoEstimateHistory + ` FROM demo_estimates`
+ inspection_note,return_phase,` + demoEstimateHistory + `,current_revision FROM demo_estimates`
 
 func readTrade(row scanner) (trade, error) {
 	var t trade
 	var result []byte
-	err := row.Scan(&t.ID, &t.Status, &t.FinalAmount, &t.Created, &t.AccountID, &t.CatalogCode, &t.Amount, &result, &t.Name, &t.HasImage, &t.HasExtraImage, &t.SourceListing, &t.InspectionNote, &t.ReturnPhase, &t.Evidence)
+	err := row.Scan(&t.ID, &t.Status, &t.FinalAmount, &t.Created, &t.AccountID, &t.CatalogCode, &t.Amount, &result, &t.Name, &t.HasImage, &t.HasExtraImage, &t.SourceListing, &t.InspectionNote, &t.ReturnPhase, &t.Evidence, &t.Revision)
 	if err == nil {
 		err = json.Unmarshal(result, &t.Result)
 	}
@@ -233,26 +253,35 @@ func readTrade(row scanner) (trade, error) {
 }
 
 func (a *app) requestTrade(w http.ResponseWriter, r *http.Request, u account) error {
-	var data struct{ EstimateID string }
+	var data struct {
+		EstimateID string
+		Revision   *string
+	}
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
-	if u.Demo {
-		return a.requestDemoTrade(w, r, u, data.EstimateID)
-	}
 	ctx := r.Context()
 	_, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (string, error) {
-		var route string
-		err := tx.QueryRowContext(ctx, "SELECT result->>'route' FROM estimates WHERE id=$1 AND account_id=$2 FOR UPDATE", data.EstimateID, u.ID).Scan(&route)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", rejected(404, "査定結果が見つかりません。")
-		}
+		state, err := lockEstimate(ctx, tx, u, data.EstimateID)
 		if err != nil {
 			return "", err
 		}
+		if state.withdrawn {
+			return "", rejected(410, "この査定は取り下げ済みです。")
+		}
+		if err := checkEstimateRevision(data.Revision, state.revision); err != nil {
+			return "", err
+		}
+		if state.pending {
+			return "", rejected(409, "追加撮影が完了してから申し込んでください。")
+		}
 		status := "requested"
-		if route == "operator_review" {
+		if state.route == "operator_review" {
 			status = "review"
+		}
+		if u.Demo {
+			_, err = tx.ExecContext(ctx, "UPDATE demo_estimates SET status=$1 WHERE id=$2 AND account_id=$3 AND status='saved'", status, data.EstimateID, u.ID)
+			return status, err
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO trades(id,status) VALUES($1,$2) ON CONFLICT DO NOTHING", data.EstimateID, status)
 		return status, err
@@ -297,18 +326,18 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request, u account) erro
 
 func (a *app) savedEstimates(w http.ResponseWriter, r *http.Request, u account) error {
 	if u.Demo {
-		return a.listTrades(w, r, demoTradeSelect+" WHERE account_id=$1 AND status='saved' ORDER BY created_at DESC", u.ID)
+		return a.listTrades(w, r, demoTradeSelect+" WHERE account_id=$1 AND status='saved' AND withdrawn_at IS NULL AND NOT pending_photo ORDER BY created_at DESC", u.ID)
 	}
 	return a.listTrades(w, r, `SELECT e.id,'saved',NULL::integer,e.created_at,e.account_id,e.catalog_code,e.amount,e.result,'',e.image IS NOT NULL,e.extra_image IS NOT NULL,e.source_listing,
- '', '', `+estimateHistory+`
- FROM estimates e LEFT JOIN trades t ON t.id=e.id WHERE e.account_id=$1 AND t.id IS NULL ORDER BY e.created_at DESC`, u.ID)
+ '', '', `+estimateHistory+`, e.current_revision
+ FROM estimates e LEFT JOIN trades t ON t.id=e.id WHERE e.account_id=$1 AND t.id IS NULL AND e.withdrawn_at IS NULL AND NOT e.pending_photo ORDER BY e.created_at DESC`, u.ID)
 }
 
 func (a *app) estimateImage(w http.ResponseWriter, r *http.Request, u account) error {
 	var image sql.NullString
 	err := a.db.QueryRowContext(r.Context(), `SELECT CASE WHEN $4<>'' THEN
       (SELECT p->>'image' FROM jsonb_array_elements(evidence_history) AS p WHERE p->>'id'=$4 LIMIT 1)
-      WHEN $3 THEN extra_image ELSE image END FROM estimates WHERE id=$1 AND account_id=$2`,
+      WHEN $3 THEN extra_image ELSE image END FROM estimates WHERE id=$1 AND account_id=$2 AND withdrawn_at IS NULL`,
 		r.PathValue("id"), u.ID, r.URL.Query().Get("view") == "extra", r.URL.Query().Get("evidence")).Scan(&image)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err

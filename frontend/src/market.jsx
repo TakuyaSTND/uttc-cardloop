@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   api, apiPending, origin, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
-  listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, moneyRows, tstamp,
+  listingPath, listingImage, dmPath, checkoutPath, tradePaths, balanceEntryPath, photoData, moneyRows, purchaseAmounts, tstamp,
 } from './shared';
 import { AuthenticityCheckout } from './authenticity';
 
@@ -439,15 +439,22 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
   return <section className="narrow">
     <PageTitle title={recorded ? '購入完了' : '購入手続き'} back={listingPath(id)} backLabel="商品詳細へ" />
     <Pending load={load}>{item => {
-      const credit = recorded?.credit ?? (method === 'balance' ? Math.min(user.balance, item.price) : 0);
-      const payment = recorded?.payment ?? item.price - credit;
+      const preview = purchaseAmounts(item.price, user.balance, method);
+      const credit = recorded?.credit ?? preview.credit;
+      const payment = recorded?.payment ?? preview.payment;
       const limited = method === 'balance' && payment > 10000;
       const inactive = !user.demo && (item.seller_id === user.id || item.sold);
+      const balancePreview = recorded || inactive ? undefined : { current: user.balance, remaining: preview.remainingBalance };
       return <div className="stack">
         <div className="panel checkout-item">
           <Art art={listingArt(item)} image={listingImage(item)} />
           <div><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
         </div>
+        {user.demo && <section className="panel stack" aria-labelledby="demo-shipping-title">
+          <div className="line"><h2 id="demo-shipping-title">お届け先</h2><span className="pill gray">デモ用</span></div>
+          <p>デモ購入者<br />東京都サンプル区 デモ町 1-2-3</p>
+          <p className="muted">架空のお届け先です。住所の入力は不要です。</p>
+        </section>}
         <AuthenticityCheckout gate={authenticity} action={reviewAction} requested={requestedReview}
           inactive={Boolean(recorded || inactive)} demo={user.demo} onRequest={requestReview} onDecision={decideDemoReview} />
         <div className="panel stack">
@@ -457,9 +464,16 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
             <label><input type="radio" name="method" checked={method === 'card'} onChange={() => setMethod('card')} /> カードで全額支払う</label>
             <label><input type="radio" name="method" checked={method === 'balance'} onChange={() => setMethod('balance')} /> 下取り残高を使う</label>
           </fieldset>}
-          <div className="checkout-box">{moneyRows(item.price, credit, payment)}</div>
+          <div className="checkout-box">{moneyRows(credit + payment, credit, payment, balancePreview)}</div>
           {recorded
-            ? <><Note>購入を記録しました。下取り残高は {yen(user.balance)} です。</Note><LinkButton variant="secondary" href="/account">購入履歴へ</LinkButton></>
+            ? <>
+                <Note>購入を記録しました。下取り残高は {yen(user.balance)} です。</Note>
+                <div className="actions">
+                  <LinkButton variant="secondary" href="/account">購入履歴へ</LinkButton>
+                  {credit > 0 ? <LinkButton variant="ghost" href={balanceEntryPath('use', id)}>使った残高の明細</LinkButton>
+                    : <LinkButton variant="ghost" href="/account/balance">残高履歴を見る</LinkButton>}
+                </div>
+              </>
             : inactive
               ? <Note error>{item.sold ? 'この商品は売り切れました。' : '自分の出品は購入できません。'}</Note>
               : <>
@@ -489,10 +503,15 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
   </section>;
 }
 
-export function Account({ user, token, signOut }) {
+export function Account({ user, token, signOut, restartDemo }) {
   const load = useLoad(() => api('/orders', { token }), [token]);
   const favorites = useFavorites(user, token);
   const action = useAction();
+  function confirmRestart() {
+    if (window.confirm('このデモの査定・出品・メッセージ・購入履歴や残高を消して、最初から試しますか？')) {
+      action.run(restartDemo);
+    }
+  }
   return <section className="narrow stack">
     <PageTitle title="アカウント" />
     <div className="panel line"><span>{user.name}</span><strong>購入残高 {yen(user.balance)}</strong>
@@ -500,11 +519,20 @@ export function Account({ user, token, signOut }) {
       <Button variant="secondary" disabled={action.pending} onClick={() => action.run(signOut)}>ログアウト</Button>
     </div>
     <Note error>{action.error}</Note>
+    {user.demo && <section className="panel stack">
+      <h2>デモのやり直し</h2>
+      <p>このログインで試した内容を消して、新しいデモを始められます。</p>
+      <div><Button variant="secondary" disabled={action.pending} onClick={confirmRestart}>最初から試す</Button></div>
+    </section>}
     <h2>購入履歴</h2>
     <Pending load={load}>{items => items.length ? <div className="stack">
       {items.map(item => <article className="panel stack" key={item.listing_id}>
         <div><a className="back" href={'#' + listingPath(item.listing_id)}>{item.title}</a><p><small>{tstamp(item.created_at)}</small></p></div>
         {moneyRows(item.credit + item.payment, item.credit, item.payment)}
+        <div className="actions">
+          <LinkButton variant="ghost" href={checkoutPath(item.listing_id)}>購入記録を見る</LinkButton>
+          {item.credit > 0 && <LinkButton variant="ghost" href={balanceEntryPath('use', item.listing_id)}>使った残高の明細</LinkButton>}
+        </div>
       </article>)}
     </div> : <p className="empty">購入履歴はまだありません。</p>}</Pending>
     <h2>お気に入り</h2>

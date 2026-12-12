@@ -153,6 +153,12 @@ test('demo listing and messages stay in the issuing session', async () => {
     assert.equal(replied.length, 3);
     assert.equal(replied[1].sender_id, first.user.id);
     assert.match(replied[2].body, /デモ用の自動返信/);
+    for (let round = 0; round < 4; round++) {
+      await post(path + '/dm', { message: '確認 ' + round }, first.token, 204);
+    }
+    const ordered = await get(path + '/dm', first.token);
+    assert.equal(ordered.length, 11);
+    assert.ok(ordered.every((message, index) => index === 0 || BigInt(ordered[index - 1].id) < BigInt(message.id)));
     const sample = '/demo/listings/sample-aurora/dm';
     await post(sample, { message: 'カードの角の状態を教えてください。' }, first.token, 204);
     assert.equal((await get(sample, first.token)).length, 2);
@@ -221,6 +227,58 @@ test('optional mock authenticity is isolated and checkout waits for a passed rev
     await post('/logout', {}, first.token, 204);
     await post('/logout', {}, second.token, 204);
     await post('/logout', {}, optsOut.token, 204);
+  }
+});
+
+test('demo restart atomically renews only the current session', async () => {
+  const { demoLogin } = await get('/config');
+  const first = await post('/login', demoLogin);
+  const second = await post('/login', demoLogin);
+  const member = await register('demo-restart-member');
+  const sample = '/listings/sample-pouch';
+  const publicBefore = await get(sample);
+  let fresh;
+  try {
+    const listing = await post('/demo/listings', {
+      title: 'やり直し対象', condition: '未使用に近い', description: 'このデモ内の出品', category: 'cards', price: 1000,
+    }, first.token, 201);
+    const estimate = await draft(first.token, 'aurora');
+    const accepted = await request(first.token, estimate.id);
+    await update(first.token, accepted, 'ship');
+    await update(first.token, accepted, 'receive');
+    await update(first.token, accepted, 'offer', 4000);
+    await update(first.token, accepted, 'accept', 4000);
+    await post(sample + '/buy', { method: 'balance', credit: publicBefore.price, payment: 0 }, first.token);
+    assert.ok((await balance(first.token)) > 0);
+    assert.equal((await get('/balance/history', first.token)).entries.length, 2);
+    assert.equal((await get('/inbox', first.token)).length, 1);
+    await post(sample + '/favorite', { saved: true }, first.token, 204);
+    await post('/listings/sample-aurora/authenticity', {}, first.token);
+    await post('/demo/listings/sample-pouch/dm', { message: '残る別デモ' }, second.token, 204);
+
+    await post('/demo/restart', {}, '', 401);
+    await post('/demo/restart', {}, member.token, 403);
+    const attempts = await Promise.all(Array.from({ length: 2 }, () => fetch(base + '/api/demo/restart', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + first.token },
+    })));
+    assert.deepEqual(attempts.map(response => response.status).sort(), [200, 401]);
+    fresh = await attempts.find(response => response.ok).json();
+    assert.notEqual(fresh.user.id, first.user.id);
+    assert.notEqual(fresh.token, first.token);
+    assert.equal(await balance(fresh.token), 0);
+    for (const path of ['/orders', '/inbox', '/estimates', '/trades', '/favorites', '/demo/listings']) {
+      await get(path, first.token, 401);
+      assert.deepEqual(await get(path, fresh.token), []);
+    }
+    await get('/demo/listings/' + listing.id, fresh.token, 404);
+    assert.deepEqual(await get('/balance/history', fresh.token), { balance: 0, entries: [] });
+    assert.equal((await get('/listings/sample-aurora/authenticity', fresh.token)).review, null);
+    assert.equal((await get('/inbox', second.token)).length, 1);
+    assert.deepEqual(await get(sample), publicBefore);
+  } finally {
+    await post('/logout', {}, (fresh || first).token, 204);
+    await post('/logout', {}, second.token, 204);
+    await post('/logout', {}, member.token, 204);
   }
 });
 
@@ -441,3 +499,43 @@ test('Cardloop API acceptance', async t => {
 function requestTradeRejected(token, estimateId) {
   return post('/trades', { estimateId }, token, 404);
 }
+
+test('pending photos remain attached to the completed appraisal and only the current unapplied revision can be withdrawn', async () => {
+  const { demoLogin } = await get('/config');
+  const { token } = await post('/login', demoLogin);
+  const stranger = (await post('/login', demoLogin)).token;
+  try {
+    const initialData = { retainPending: true, sampleCloseup: false, photoSlot: 'front', saveKey: 'photo-first' };
+    const first = await draft(token, 'aurora', initialData);
+    assert.equal(first.id, '');
+    assert.ok(first.draftId);
+    assert.deepEqual(await get('/estimates', token), []);
+    await post('/trades', { estimateId: first.draftId, revision: first.revision }, token, 409);
+    const complete = await draft(token, 'aurora', {
+      retainPending: true, replaceID: first.draftId, expectedRevision: first.revision,
+      photoSlot: 'extra', photoPart: 'corner', saveKey: 'photo-corner',
+    });
+    assert.equal(complete.id, first.draftId);
+    const [item] = await get('/estimates', token);
+    assert.deepEqual(item.evidence.map(shot => [shot.part, shot.result.route, shot.revision]), [
+      ['front', 'more_photo', first.revision], ['corner', 'estimate', complete.revision],
+    ]);
+    const path = '/estimates/' + item.id + '/withdraw';
+    await post(path, {}, token, 400);
+    await post(path, { revision: first.revision }, token, 409);
+    await post(path, { revision: complete.revision }, stranger, 404);
+    await post(path, { revision: complete.revision }, token, 204);
+    await post(path, { revision: complete.revision }, token, 204);
+    assert.deepEqual(await get('/estimates', token), []);
+    await post('/trades', { estimateId: item.id, revision: item.revision }, token, 410);
+    await post('/estimates', { ...initialData, sample: true, code: 'aurora' }, token, 410);
+
+    const applied = await draft(token, 'aurora');
+    await post('/trades', { estimateId: applied.id, revision: applied.revision }, token, 201);
+    await post('/estimates/' + applied.id + '/withdraw', { revision: applied.revision }, token, 409);
+    assert.ok(await findTrade('/trades', token, applied.id));
+  } finally {
+    await post('/logout', {}, token, 204);
+    await post('/logout', {}, stranger, 204);
+  }
+});

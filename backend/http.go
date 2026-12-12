@@ -55,6 +55,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/register", wrap(a.register))
 	mux.HandleFunc("POST /api/login", wrap(a.login))
 	mux.HandleFunc("POST /api/logout", a.member(a.logout))
+	mux.HandleFunc("POST /api/demo/restart", a.member(a.restartDemo))
 	mux.HandleFunc("GET /api/me", a.member(func(w http.ResponseWriter, r *http.Request, u account) error { return jsonResponse(w, 200, u) }))
 	mux.HandleFunc("GET /api/listings", wrap(a.listings))
 	mux.HandleFunc("GET /api/listings/{id}", wrap(a.listing))
@@ -83,6 +84,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/cards/detect", a.member(a.detectCards))
 	mux.HandleFunc("GET /api/estimates", a.member(a.savedEstimates))
 	mux.HandleFunc("GET /api/estimates/{id}/image", a.member(a.estimateImage))
+	mux.HandleFunc("POST /api/estimates/{id}/withdraw", a.member(a.withdrawEstimate))
 	mux.HandleFunc("POST /api/trades", a.member(a.requestTrade))
 	mux.HandleFunc("GET /api/trades", a.member(a.trades))
 	mux.HandleFunc("GET /api/balance/history", a.member(a.balanceHistory))
@@ -228,11 +230,12 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 		if u.Demo {
 			switch r.Pattern {
 			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "GET /api/estimates", "GET /api/balance/history",
+				"POST /api/estimates/{id}/withdraw",
 				"POST /api/estimates", "POST /api/cards/detect", "POST /api/trades", "POST /api/trades/{id}/action",
 				"POST /api/listings/{id}/buy", "GET /api/listings/{id}/authenticity", "POST /api/listings/{id}/authenticity",
 				"GET /api/demo/listings", "POST /api/demo/listings", "GET /api/demo/listings/{id}",
 				"GET /api/demo/listings/{id}/dm", "POST /api/demo/listings/{id}/dm",
-				"POST /api/demo/authenticity/{id}", "POST /api/logout",
+				"POST /api/demo/authenticity/{id}", "POST /api/demo/restart", "POST /api/logout",
 				"GET /api/favorites", "POST /api/listings/{id}/favorite":
 			default:
 				return rejected(403, "デモではサンプル写真の査定を試せます。")
@@ -302,14 +305,41 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) error {
 	return a.issueSession(w, r, u, 200)
 }
 
+func newDemoSession() (account, string) {
+	return account{ID: "demo-" + newToken(), Name: "デモユーザー", Role: "member", Demo: true}, newToken()
+}
+
 func (a *app) startDemo(w http.ResponseWriter, r *http.Request) error {
-	u := account{ID: "demo-" + newToken(), Name: "デモユーザー", Role: "member", Demo: true}
-	token := newToken()
+	u, token := newDemoSession()
 	if _, err := a.db.ExecContext(r.Context(), `WITH expired AS (DELETE FROM demo_accounts WHERE expires_at<=now())
     INSERT INTO demo_accounts(id,session_hash) VALUES ($1,$2)`, u.ID, tokenHash(token)); err != nil {
 		return err
 	}
 	return writeSession(w, 200, u, token)
+}
+
+func (a *app) restartDemo(w http.ResponseWriter, r *http.Request, u account) error {
+	if !u.Demo {
+		return rejected(403, "デモアカウントでログインしてください。")
+	}
+	next, token := newDemoSession()
+	ctx := r.Context()
+	_, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (struct{}, error) {
+		var discarded string
+		err := tx.QueryRowContext(ctx, "DELETE FROM demo_accounts WHERE id=$1 RETURNING id", u.ID).Scan(&discarded)
+		if errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, rejected(401, "デモにログインしてください。")
+		}
+		if err != nil {
+			return struct{}{}, err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO demo_accounts(id,session_hash) VALUES ($1,$2)", next.ID, tokenHash(token))
+		return struct{}{}, err
+	})
+	if err != nil {
+		return err
+	}
+	return writeSession(w, 200, next, token)
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request, u account) error {

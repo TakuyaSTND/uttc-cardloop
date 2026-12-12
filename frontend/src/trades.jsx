@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   useLoad,
@@ -13,6 +13,7 @@ import {
   yen,
   tradePaths,
   checkoutPath,
+  balanceEntryPath,
   tstamp,
 } from "./shared";
 import { CardEvidenceHistory } from "./assessment";
@@ -134,6 +135,8 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
         </LinkButton>}
       {!operator && item.status === 'completed' && (item.source_listing || next) &&
         <LinkButton href={checkoutPath(item.source_listing || next) + '?method=balance'}>購入手続きに戻る</LinkButton>}
+      {!operator && item.status === "completed" && item.final_amount > 0 &&
+        <div><LinkButton variant="ghost" href={balanceEntryPath("grant", item.id)}>付与された残高の明細</LinkButton></div>}
       <div className="next-action">
         <strong>
           {["completed", "returned", "cancelled"].includes(item.status)
@@ -457,19 +460,22 @@ export function TradeList({
   );
 }
 
-export function BalanceHistory({ token, settings }) {
-  const load = useLoad(() => api("/balance/history", { token }), [token]);
-  return <section className="narrow stack">
-    <PageTitle title="下取り残高の履歴" back="/account" backLabel="アカウントへ戻る" />
-    <Pending load={load}>{history => <>
-      <div className="panel">
-        <small>現在の残高</small>
-        <p className="amount">{yen(history.balance)}</p>
-      </div>
-      {history.entries.length ? <ul className="balance-events">
-        {history.entries.map(entry => <li key={entry.kind + ":" + entry.ref} className="panel">
+function BalanceEvents({ entries, settings, selectedEntry }) {
+  const activeEntry = useRef(null);
+  const found = entries.some(entry => entry.kind + ":" + entry.ref === selectedEntry);
+  useEffect(() => {
+    activeEntry.current?.focus();
+  }, [selectedEntry, found]);
+  return <>
+    {selectedEntry && !found && <Note>指定された残高明細は見つかりませんでした。</Note>}
+    {entries.length ? <ul className="balance-events">
+      {entries.map(entry => {
+        const key = entry.kind + ":" + entry.ref;
+        const current = key === selectedEntry;
+        return <li key={key} className="panel" tabIndex={current ? -1 : undefined} ref={current ? activeEntry : undefined}>
           <div className="line">
             <strong>{entry.kind === "grant" ? "下取りで付与" : "購入に使用"}</strong>
+            {current && <span className="pill">この明細</span>}
             <strong className="amount">{entry.amount > 0 ? "+" : "−"}{yen(Math.abs(entry.amount))}</strong>
           </div>
           <div className="line">
@@ -478,8 +484,22 @@ export function BalanceHistory({ token, settings }) {
             </a>
             <small>{entry.at ? tstamp(entry.at) : "付与日時の記録なし"}</small>
           </div>
-        </li>)}
-      </ul> : <p className="empty">残高の付与・利用履歴はありません。</p>}
+        </li>;
+      })}
+    </ul> : <p className="empty">残高の付与・利用履歴はありません。</p>}
+  </>;
+}
+
+export function BalanceHistory({ token, settings, selectedEntry }) {
+  const load = useLoad(() => api("/balance/history", { token }), [token]);
+  return <section className="narrow stack">
+    <PageTitle title="下取り残高の履歴" back="/account" backLabel="アカウントへ戻る" />
+    <Pending load={load}>{history => <>
+      <div className="panel">
+        <small>現在の残高</small>
+        <p className="amount">{yen(history.balance)}</p>
+      </div>
+      <BalanceEvents entries={history.entries} settings={settings} selectedEntry={selectedEntry} />
     </>}</Pending>
   </section>;
 }
