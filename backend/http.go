@@ -22,8 +22,9 @@ import (
 )
 
 type app struct {
-	db *sql.DB
-	ai *geminiClient
+	db       *sql.DB
+	ai       *geminiClient
+	firebase *firebaseAuth
 }
 type account struct {
 	ID      string `json:"id"`
@@ -272,9 +273,26 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) error {
 	if email == demoEmail {
 		return rejected(409, "このメールアドレスはデモ専用です。")
 	}
+	var uid, record string
+	if a.firebase == nil {
+		record = passwordRecord(data.Password)
+	} else {
+		var existing bool
+		if err := a.db.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM accounts WHERE email=$1)", email).Scan(&existing); err != nil {
+			return err
+		}
+		if existing {
+			return rejected(409, "このメールアドレスは登録済みです。")
+		}
+		var err error
+		uid, err = a.firebase.createOrResume(r.Context(), email, data.Password)
+		if err != nil {
+			return authFailure(err, true)
+		}
+	}
 	var u account
-	err := a.db.QueryRowContext(r.Context(), `INSERT INTO accounts(id,email,name,password) VALUES($1,$2,$3,$4)
-   ON CONFLICT (email) DO NOTHING RETURNING id,name,role,balance`, newToken(), email, name, passwordRecord(data.Password)).Scan(&u.ID, &u.Name, &u.Role, &u.Balance)
+	err := a.db.QueryRowContext(r.Context(), `INSERT INTO accounts(id,email,name,password,firebase_uid) VALUES($1,$2,$3,$4,NULLIF($5,''))
+   ON CONFLICT DO NOTHING RETURNING id,name,role,balance`, newToken(), email, name, record, uid).Scan(&u.ID, &u.Name, &u.Role, &u.Balance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rejected(409, "このメールアドレスは登録済みです。")
 	}
@@ -295,14 +313,60 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	var u account
 	var record string
-	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,role,balance,password FROM accounts WHERE email=$1", email).Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &record)
+	var uid sql.NullString
+	err := a.db.QueryRowContext(r.Context(), "SELECT id,name,role,balance,password,firebase_uid FROM accounts WHERE email=$1", email).
+		Scan(&u.ID, &u.Name, &u.Role, &u.Balance, &record, &uid)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err != nil || len(data.Password) > 512 || !passwordMatches(data.Password, record) {
+	if err != nil || len(data.Password) > 512 {
 		return rejected(401, "メールアドレスかパスワードを確認してください。")
 	}
+	switch {
+	case uid.Valid:
+		if a.firebase == nil {
+			return authFailure(firebaseUnavailable, false)
+		}
+		verified, err := a.firebase.signIn(r.Context(), email, data.Password)
+		if err != nil {
+			return authFailure(err, false)
+		}
+		if verified != uid.String {
+			return rejected(401, "メールアドレスかパスワードを確認してください。")
+		}
+	case !passwordMatches(data.Password, record):
+		return rejected(401, "メールアドレスかパスワードを確認してください。")
+	case a.firebase != nil:
+		if err := a.linkFirebase(r, u.ID, email, data.Password, record); err != nil {
+			return err
+		}
+	}
 	return a.issueSession(w, r, u, 200)
+}
+
+func (a *app) linkFirebase(r *http.Request, id, email, password, record string) error {
+	ctx := r.Context()
+	uid, err := a.firebase.createOrResume(ctx, email, password)
+	if err != nil {
+		return authFailure(err, false)
+	}
+	changed, err := a.db.ExecContext(ctx, `UPDATE accounts SET firebase_uid=$1,password=''
+   WHERE id=$2 AND email=$3 AND password=$4 AND firebase_uid IS NULL`, uid, id, email, record)
+	if err != nil {
+		return err
+	}
+	if count, err := changed.RowsAffected(); err != nil || count == 1 {
+		return err
+	}
+	// A concurrent sign-in may already have linked the same Firebase identity.
+	var linked bool
+	if err := a.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM accounts WHERE id=$1 AND email=$2 AND firebase_uid=$3)", id, email, uid).Scan(&linked); err != nil {
+		return err
+	}
+	if !linked {
+		return rejected(409, "アカウントが更新されました。もう一度ログインしてください。")
+	}
+	return nil
 }
 
 func newDemoSession() (account, string) {
@@ -359,7 +423,11 @@ func (a *app) health(w http.ResponseWriter, r *http.Request) error {
 	if err := a.db.PingContext(r.Context()); err != nil {
 		return err
 	}
-	return jsonResponse(w, 200, map[string]any{"ok": true, "geminiConfigured": a.ai != nil, "geminiMode": a.geminiMode()})
+	provider := "cardloop"
+	if a.firebase != nil {
+		provider = "firebase"
+	}
+	return jsonResponse(w, 200, map[string]any{"ok": true, "geminiConfigured": a.ai != nil, "geminiMode": a.geminiMode(), "authProvider": provider})
 }
 func (a *app) geminiMode() string {
 	if a.ai == nil {

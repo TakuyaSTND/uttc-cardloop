@@ -83,7 +83,9 @@ func seed(ctx context.Context, db *sql.DB) error {
 	if email != "" && len(password) >= 8 {
 		var role string
 		err := db.QueryRowContext(ctx, `INSERT INTO accounts(id,email,name,password,role) VALUES ('demo-operator',$1,'Cardloop 運営',$2,'operator')
-   ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,password=EXCLUDED.password WHERE accounts.role='operator' RETURNING role`,
+   ON CONFLICT (id) DO UPDATE SET email=CASE WHEN accounts.firebase_uid IS NULL THEN EXCLUDED.email ELSE accounts.email END,
+       password=CASE WHEN accounts.firebase_uid IS NULL THEN EXCLUDED.password ELSE accounts.password END
+   WHERE accounts.role='operator' RETURNING role`,
 			email, passwordRecord(password)).Scan(&role)
 		if err != nil {
 			return fmt.Errorf("operator configuration: %w", err)
@@ -153,7 +155,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := (&app{db: db, ai: ai}).routes()
+	app := (&app{db: db, ai: ai, firebase: newFirebaseAuth()}).routes()
 	host := "127.0.0.1"
 	if os.Getenv("K_SERVICE") != "" || os.Getenv("CARDLOOP_BIND_ALL") == "1" {
 		host = "0.0.0.0"

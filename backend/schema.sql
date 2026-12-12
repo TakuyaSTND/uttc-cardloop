@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   role text NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'operator')),
   balance integer NOT NULL DEFAULT 0 CHECK (balance >= 0)
 );
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS firebase_uid text;
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_firebase_uid ON accounts(firebase_uid) WHERE firebase_uid IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sessions (
   hash text PRIMARY KEY,
   account_id text NOT NULL REFERENCES accounts(id),
