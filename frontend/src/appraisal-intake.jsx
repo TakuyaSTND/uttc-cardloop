@@ -1,10 +1,5 @@
-import { api, checkoutPath, LinkButton, listingPath, purchaseAmounts, tradePaths, useLoad, yen } from './shared';
+import { api, checkoutPath, LinkButton, listingPath, purchaseAmounts, useLoad, yen } from './shared';
 import './appraisal-intake.css';
-
-export function RealCardLink({ next }) {
-  const appraisal = '/trades/new' + (next ? tradePaths(next) : '');
-  return <LinkButton variant="secondary" href={'/login?real=1&next=' + encodeURIComponent(appraisal)}>実物のカードを査定する</LinkButton>;
-}
 
 export function AppraisalIntake({ demo, gemini }) {
   return <section className="appraisal-intake" aria-label="撮影前の案内">
@@ -22,7 +17,9 @@ export function AppraisalIntake({ demo, gemini }) {
         </div>
         {demo ? <div>
           <dt>デモで使う写真</dt>
-          <dd>画面に用意されたサンプルで撮影と査定を試せます。デモの記録はこのログイン内で確認でき、デモの終了や期限切れで利用できなくなります。</dd>
+          <dd>実物のカードは写真所見と相場の確認まで、サンプルは下取りから模擬購入まで試せます。
+            {gemini && '実物の写真は、カードの読み取りと状態確認のためGeminiに送信します。'}
+            実物の写真と査定結果は保存せず、査定ページを離れると消えます。</dd>
         </div> : <div>
           <dt>写真の利用と保存</dt>
           <dd>選んだ写真は、カードの検出、状態の確認、申込み後の運営確認に使います。

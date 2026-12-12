@@ -20,8 +20,8 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
-	if u.Demo && (!data.Sample || data.Photo != "" || data.ExtraPhoto != "") {
-		return rejected(403, "デモではサンプル写真を使用してください。")
+	if u.Demo && data.Sample && (data.Photo != "" || data.ExtraPhoto != "") {
+		return rejected(403, "サンプル査定にはアプリのサンプル写真を使用してください。")
 	}
 	card, ok := catalog[data.Code]
 	if !ok {
@@ -54,6 +54,11 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	}
 	result := observation{Mode: "manual", Features: "写真を受け付けました。運営がカードと状態を確認します。"}
 	if !data.Manual || data.Sample {
+		if !data.Sample {
+			if err := a.bookDemoPhotoCall(r.Context(), u); err != nil {
+				return err
+			}
+		}
 		result = observe(r.Context(), a.ai, images, data.Sample, data.SampleCloseup)
 	}
 	result.Identifier = field(data.Identifier, 80)
@@ -76,6 +81,12 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		result.Route = "estimate"
 	default:
 		result.Route = "operator_review"
+	}
+	if u.Demo && !data.Sample {
+		if result.Mode == "manual" {
+			result.Features = "写真から自動所見を取得できませんでした。"
+		}
+		return jsonResponse(w, 201, map[string]any{"result": result})
 	}
 	id := ""
 	revision := ""

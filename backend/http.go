@@ -34,7 +34,7 @@ type account struct {
 	Demo    bool   `json:"demo,omitempty"`
 }
 
-// These public demo values only start a temporary, sample-only account.
+// These public values only start a temporary demo account.
 const demoEmail = "demo@try.cardloop.invalid"
 const demoPassword = "cardloop-sample-only"
 
@@ -239,7 +239,7 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 				"POST /api/demo/authenticity/{id}", "POST /api/demo/restart", "POST /api/logout",
 				"GET /api/favorites", "POST /api/listings/{id}/favorite":
 			default:
-				return rejected(403, "デモではサンプル写真の査定を試せます。")
+				return rejected(403, "この操作には通常アカウントが必要です。")
 			}
 		}
 		return handler(w, r, u)

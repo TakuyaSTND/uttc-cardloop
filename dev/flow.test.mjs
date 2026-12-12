@@ -55,7 +55,17 @@ test('public demo completes an isolated appraisal, trade and checkout', async ()
     assert.equal(detected.mode, 'demo');
     assert.ok(detected.cards.length >= 2);
     assert.notEqual(detected.cards[0].left, detected.cards[1].left);
-    await post('/cards/detect', { photo: image }, first.token, 403);
+    await post('/cards/detect', { sample: true, photo: image }, first.token, 403);
+    const realDetection = await post('/cards/detect', { photo: image }, first.token);
+    assert.notEqual(realDetection.mode, 'demo');
+    assert.ok(realDetection.cards.length);
+    const realPhoto = { code: 'other', photo: image, manual: true, saveKey: randomUUID() };
+    const realPreview = await post('/estimates', realPhoto, first.token, 201);
+    assert.equal(realPreview.result.route, 'operator_review');
+    assert.equal(realPreview.result.market, undefined);
+    assert.equal(realPreview.id, undefined);
+    assert.deepEqual(await get('/estimates', first.token), []);
+    await post('/trades', { estimateId: realPreview.id || '' }, first.token, 404);
     const initial = await draft(first.token, 'aurora', { sampleCloseup: false });
     assert.equal(initial.result.route, 'more_photo');
     const saveKey = randomUUID();
@@ -70,6 +80,11 @@ test('public demo completes an isolated appraisal, trade and checkout', async ()
     assert.equal(saved[0].result.identifier, sample.identifier);
     const replacement = await draft(first.token, 'aurora', { replaceID: estimate.id, identifier: sample.identifier });
     assert.equal(replacement.id, estimate.id);
+    const previewWithReplaceID = await post('/estimates', { ...realPhoto, replaceID: estimate.id }, first.token, 201);
+    assert.equal(previewWithReplaceID.id, undefined);
+    const savedAfterPreview = await get('/estimates', first.token);
+    assert.equal(savedAfterPreview[0].result.mode, 'demo');
+    assert.equal(savedAfterPreview[0].result.identifier, sample.identifier);
     for (const path of ['/trades', '/inbox', '/orders', '/estimates']) {
       assert.deepEqual(await get(path, second.token), []);
     }

@@ -95,8 +95,8 @@ func (a *app) detectCards(w http.ResponseWriter, r *http.Request, u account) err
 	if err := input(w, r, &data); err != nil {
 		return err
 	}
-	if u.Demo && (!data.Sample || data.Photo != "") {
-		return rejected(403, "デモではサンプル写真を使用してください。")
+	if u.Demo && data.Sample && data.Photo != "" {
+		return rejected(403, "サンプル査定にはアプリのサンプル写真を使用してください。")
 	}
 	if data.Sample {
 		cards := []cardCandidate{
@@ -109,6 +109,9 @@ func (a *app) detectCards(w http.ResponseWriter, r *http.Request, u account) err
 	}
 	image, err := decodePhoto(data.Photo)
 	if err != nil {
+		return err
+	}
+	if err := a.bookDemoPhotoCall(r.Context(), u); err != nil {
 		return err
 	}
 	cards, mode := detectPhoto(r.Context(), a.ai, image)

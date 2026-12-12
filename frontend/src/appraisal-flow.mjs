@@ -1,5 +1,9 @@
 export const emptyDraft = () => ({ batches: [], pending: null, cards: [] });
 
+export function demoSampleDraft({ batches, pending, cards }) {
+  return { batches: batches.filter(batch => batch.sample), pending: pending?.sample ? pending : null, cards: cards.filter(card => card.sample) };
+}
+
 export function restoreDraft(saved) {
   if (!saved) return emptyDraft();
   if (Array.isArray(saved.batches)) return saved;
@@ -38,13 +42,14 @@ export const compareWarnings = {
   unknown: '写真から同じカードか判定できませんでした。表面・型番・状態を見比べて確認してください。',
 };
 
-export function resultState(card, working) {
+export function resultState(card, working, preview) {
   if (card.withdrawn) return ['closed', '取り下げ済み'];
   if (card.excluded) return ['closed', '除外済み'];
   if (card.applied) return ['closed', '申込み済み'];
   if (working.has(card.id)) return ['progress', '査定中'];
   if (card.error) return ['action', '再試行が必要'];
   if (card.estimate?.result.route === 'more_photo') return ['action', '追加写真が必要'];
+  if (preview && card.estimate) return ['ready', card.estimate.result.route === 'estimate' ? '査定の目安' : '金額を保留'];
   if (card.estimate?.result.route === 'operator_review') return ['review', '運営確認を申し込めます'];
   if (card.estimate?.id) return ['ready', '概算を保存済み'];
   return ['action', '未査定'];

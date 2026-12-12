@@ -1,10 +1,38 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 )
+
+const demoSessionPhotoLimit = 24
+const demoDailyPhotoLimit = 400
+
+func (a *app) bookDemoPhotoCall(ctx context.Context, u account) error {
+	if !u.Demo || a.ai == nil {
+		return nil
+	}
+	_, err := inTransaction(ctx, a.db, func(tx *sql.Tx) (int, error) {
+		var used int
+		err := tx.QueryRowContext(ctx, `UPDATE demo_accounts SET photo_calls=photo_calls+1
+      WHERE id=$1 AND expires_at>now() AND photo_calls<$2 RETURNING photo_calls`, u.ID, demoSessionPhotoLimit).Scan(&used)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, rejected(429, "このデモの実物写真査定は上限に達しました。サンプル写真を試せます。")
+		}
+		if err != nil {
+			return 0, err
+		}
+		err = tx.QueryRowContext(ctx, `INSERT INTO demo_photo_usage(day,calls) VALUES ((now() AT TIME ZONE 'Asia/Tokyo')::date,1)
+      ON CONFLICT (day) DO UPDATE SET calls=demo_photo_usage.calls+1 WHERE demo_photo_usage.calls<$1 RETURNING calls`, demoDailyPhotoLimit).Scan(&used)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, rejected(429, "本日の実物写真査定は上限に達しました。サンプル写真を試せます。")
+		}
+		return used, err
+	})
+	return err
+}
 
 func (a *app) transitionDemo(w http.ResponseWriter, r *http.Request, u account, id string, data tradeAction) error {
 	ctx := r.Context()

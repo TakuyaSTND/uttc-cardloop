@@ -233,7 +233,7 @@ export function Authentication({ mode, next, signIn, demoLogin, loading, realCar
     <PageTitle title={register ? 'アカウントを登録' : 'ログイン'} />
     {!register && !realCard && loading ? <p role="status">ログイン画面を準備中…</p> : <form className="panel stack" onSubmit={submit}>
       {realCard && <p className="note">実物のカードを撮影・査定するには、通常アカウントを使ってください。</p>}
-      {prefill && <p className="note">デモ用の情報でサンプル査定を試せます。ご自身のアカウントで使う場合は入力欄を書き換えてください。</p>}
+      {prefill && <p className="note">入力済みのデモアカウントで、登録せずに実物やサンプルの写真査定を試せます。</p>}
       {register && <Field label="表示名"><input name="name" autoComplete="nickname" maxLength={40} required /></Field>}
       <Field label="メールアドレス"><input name="email" type="email" autoComplete="email" defaultValue={prefill?.email} required /></Field>
       <Field label="パスワード" hint={register ? '8文字以上' : undefined}>
@@ -242,7 +242,6 @@ export function Authentication({ mode, next, signIn, demoLogin, loading, realCar
       <Note error>{action.error}</Note>
       <Button type="submit" disabled={action.pending}>{register ? '登録する' : 'ログイン'}</Button>
       <LinkButton variant="ghost" href={(register ? '/login' : '/register') + redirect}>{register ? 'ログインへ' : '新規登録へ'}</LinkButton>
-      {prefill && next.startsWith('/trades/new') && <LinkButton variant="secondary" href={'/login' + redirect + '&real=1'}>実物のカードを査定する</LinkButton>}
     </form>}
   </section>;
 }

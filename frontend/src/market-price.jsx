@@ -34,7 +34,7 @@ export function validCardReference(value) {
 
 const marketDate = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeZone: 'Asia/Tokyo' });
 
-export function MarketQuoteDetails({ quote }) {
+export function MarketQuoteDetails({ quote, preview = false }) {
   const source = quote.source === 'demo' ? 'デモ用の模擬成約' : 'Cardloop内の成約記録（模擬決済）';
   return <section className="trade-price-review stack" aria-label="相場と与信枠">
     <dl className="appraisal-facts">
@@ -43,7 +43,7 @@ export function MarketQuoteDetails({ quote }) {
       {quote.median ? <>
         <div><dt>成約価格の中央値</dt><dd>{yen(quote.median)}</dd></div>
         <div><dt>与信枠の目安（デモ）</dt><dd><strong>{yen(quote.creditLimit)}</strong>（中央値の{quote.creditPercent}％）</dd></div>
-      </> : <div><dt>価格の判定</dt><dd>同じカードと状態の成約が{quote.minimumCount}件に満たないため、金額は運営確認へ進みます。</dd></div>}
+      </> : <div><dt>価格の判定</dt><dd>同じカードと状態の成約が{quote.minimumCount}件に満たないため、{preview ? '金額は保留です。' : '金額は運営確認へ進みます。'}</dd></div>}
     </dl>
     {quote.sales.length > 0 && <details>
       <summary>参照した成約価格を見る</summary>

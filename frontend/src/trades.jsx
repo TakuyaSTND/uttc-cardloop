@@ -17,7 +17,6 @@ import {
   tstamp,
 } from "./shared";
 import { CardEvidenceHistory } from "./assessment";
-import { RealCardLink } from "./appraisal-intake";
 import { MarketQuoteDetails } from "./market-price";
 
 const statusNames = {
@@ -412,7 +411,6 @@ export function TradeList({
       <div className="line">
         {operator && !demo && <LinkButton variant="secondary" href="/operations/authenticity">模擬真贋確認の一覧</LinkButton>}
         {!operator && <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定</LinkButton>}
-        {!operator && demo && <RealCardLink next={next} />}
         {next && !operator && (
           <LinkButton variant="secondary" href={checkoutPath(next) + '?method=balance'}>
             購入手続きに戻る

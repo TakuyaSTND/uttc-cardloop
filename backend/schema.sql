@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS demo_accounts (
 );
 CREATE INDEX IF NOT EXISTS demo_accounts_expiry ON demo_accounts(expires_at);
 ALTER TABLE demo_accounts ADD COLUMN IF NOT EXISTS balance integer NOT NULL DEFAULT 0 CHECK (balance >= 0);
+ALTER TABLE demo_accounts ADD COLUMN IF NOT EXISTS photo_calls integer NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS demo_photo_usage (
+  day date PRIMARY KEY,
+  calls integer NOT NULL CHECK (calls >= 0)
+);
 CREATE TABLE IF NOT EXISTS listings (
   id text PRIMARY KEY,
   seller_id text NOT NULL REFERENCES accounts(id),
