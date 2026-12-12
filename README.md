@@ -4,7 +4,7 @@ UTokyo Tech Club 10期生ハッカソン Webコースのフリマです。アカ
 
 **[公開デモを試す](https://uttc-cardloop.vercel.app/#/listings/sample-aurora/checkout?method=balance)** — 購入手続きからログイン画面へ進み、入力済みのデモ情報でログインすると、登録なしで下取りを試せます。 [商品一覧を開く](https://uttc-cardloop.vercel.app/)
 
-Reactのフロントエンドは [`frontend/`](./frontend)、GoのAPIは [`backend/`](./backend) にあります。公開アプリのソースは `355f1e4` です。
+Reactのフロントエンドは [`frontend/`](./frontend)、GoのAPIは [`backend/`](./backend) にあります。
 
 ## ローカルで起動
 

@@ -4,6 +4,10 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"regexp"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type cardCandidate struct {
@@ -17,6 +21,23 @@ type cardCandidate struct {
 	Features      string `json:"features"`
 	Condition     string `json:"condition"`
 	Code          string `json:"code"`
+}
+
+var (
+	collectorNumberFirst = regexp.MustCompile(`^([0-9]+\s*/\s*[0-9]+)[\s-]+([A-Z][A-Z0-9]*)$`)
+	collectorSetFirst    = regexp.MustCompile(`^([A-Z][A-Z0-9]*)[\s-]+([0-9]+\s*/\s*[0-9]+)$`)
+)
+
+func printedNumberHint(raw string) string {
+	number := field(raw, 48)
+	canonical := strings.ToUpper(norm.NFKC.String(number))
+	if matches := collectorNumberFirst.FindStringSubmatch(canonical); matches != nil {
+		return matches[2] + "-" + strings.Join(strings.Fields(matches[1]), "")
+	}
+	if matches := collectorSetFirst.FindStringSubmatch(canonical); matches != nil {
+		return matches[1] + "-" + strings.Join(strings.Fields(matches[2]), "")
+	}
+	return number
 }
 
 func detectPhoto(ctx context.Context, ai *geminiClient, image photo) ([]cardCandidate, string) {
@@ -51,7 +72,7 @@ func detectPhoto(ctx context.Context, ai *geminiClient, image photo) ([]cardCand
 		}
 		card.Identifier = field(card.Identifier, 80)
 		if card.Kind == "card" {
-			card.PrintedNumber = field(card.PrintedNumber, 48)
+			card.PrintedNumber = printedNumberHint(card.PrintedNumber)
 		} else {
 			card.PrintedNumber = ""
 		}
