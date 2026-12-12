@@ -1684,11 +1684,6 @@ small {
   height: 100%;
   max-height: none;
 }
-.appraisal-card-art.closeup .collectible,
-.appraisal-card-art.closeup .sample-card-crop {
-  transform: scale(1.25);
-  transform-origin: 76% 22%;
-}
 .payment-methods {
   display: grid;
   gap: 7px;

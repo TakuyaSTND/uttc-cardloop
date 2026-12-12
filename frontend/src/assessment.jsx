@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import sampleTable from '../art/cards-on-desk.webp';
+import auroraCorner from '../art/corner-aurora.webp';
+import tidalCorner from '../art/corner-tidal.webp';
+import atlasCorner from '../art/corner-atlas.webp';
+import groveCorner from '../art/corner-grove.webp';
 import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, useAction, useLoad, yen } from './shared';
 
 // Coordinates on the demo tabletop photo, in the same 0–1000 units as the detection API.
@@ -9,6 +13,7 @@ const sampleTableBounds = {
   atlas: { top: 488, left: 149, bottom: 937, right: 491 },
   other: { top: 481, left: 518, bottom: 926, right: 857 },
 };
+const sampleCorners = { aurora: auroraCorner, tidal: tidalCorner, atlas: atlasCorner, other: groveCorner };
 
 const emptyDraft = () => ({ original: '', sample: false, cards: [] });
 let database;
@@ -102,7 +107,7 @@ function Capture({ onPhoto, onSample, busy }) {
   </section>;
 }
 
-function SampleCamera({ title, subject, instruction, photo, children, onCancel, onUse }) {
+function SampleCamera({ title, subject, instruction, photo, photoAlt = '4枚のサンプルカード', children, onCancel, onUse }) {
   const [captured, setCaptured] = useState(false);
   const [photoState, setPhotoState] = useState(photo ? 'loading' : 'ready');
   const shutter = useRef(null);
@@ -135,7 +140,7 @@ function SampleCamera({ title, subject, instruction, photo, children, onCancel, 
     <div className="sample-camera-scene">
       <p className="sample-camera-instruction">{captured ? 'この写真を使うか、撮り直してください。' : instruction}</p>
       <div className="sample-camera-image">
-        {photo ? <img src={photo} alt="4枚のサンプルカード" fetchPriority="high"
+        {photo ? <img src={photo} alt={photoAlt} fetchPriority="high"
           onLoad={() => setPhotoState('ready')} onError={() => setPhotoState('error')} /> : children}
         {photoState !== 'ready' && <span className="sample-camera-loading" role="status">
           {photoState === 'error' ? '写真を読み込めませんでした。撮影へ入り直してください。' : '写真を読み込み中…'}
@@ -164,13 +169,13 @@ function CandidatePhoto({ original, cards, selected }) {
 }
 
 function CardPicture({ card, extra = false }) {
-  if (card.sample) return <div className={'appraisal-card-art' + (extra ? ' closeup' : '')}>
+  if (card.sample && !extra) return <div className="appraisal-card-art">
     {card.front
-      ? <img className="sample-card-crop" src={card.front} alt={extra ? 'サンプルの追加写真' : 'サンプルの表面写真'} />
-      : <Art art={card.code === 'other' ? 'grove' : card.code} title={extra ? 'サンプルの追加写真' : 'サンプルの表面写真'} />}
+      ? <img className="sample-card-crop" src={card.front} alt="サンプルの表面写真" />
+      : <Art art={card.code === 'other' ? 'grove' : card.code} title="サンプルの表面写真" />}
   </div>;
   const photo = extra ? card.extra : card.front;
-  return photo && <img className="appraisal-evidence" src={photo} alt={extra ? 'このカードの追加写真' : 'このカードの表面写真'} />;
+  return photo && <img className="appraisal-evidence" src={photo} alt={extra && card.sample ? 'サンプルの追加写真' : extra ? 'このカードの追加写真' : 'このカードの表面写真'} />;
 }
 
 const routeTitle = { more_photo: '追加撮影が必要', estimate: '写真による概算', operator_review: '運営確認へ' };
@@ -287,7 +292,7 @@ export function Appraisal({ user, token, next }) {
     const card = draft.current.cards.find(item => item.id === target.id);
     if (!card) return;
     const change = target.kind === 'extra'
-      ? { extra: card.sample ? '' : photo, closeup: card.sample || card.closeup }
+      ? { extra: photo, closeup: card.sample || card.closeup }
       : { front: card.sample ? card.front : photo, extra: '', closeup: false, manual: false };
     const revised = { ...card, ...change, revision: crypto.randomUUID(), error: '', estimate: null };
     patchCard(card.id, revised);
@@ -311,6 +316,7 @@ export function Appraisal({ user, token, next }) {
   const titles = { loading: 'カードを写真査定', capture: 'カードを撮る', confirm: '写真を確認', review: '写っているカードを確認', results: 'カードごとの査定結果', evidence: 'このカードを撮る', 'confirm-evidence': 'このカードの写真を確認' };
   const selectedCard = view.cards[index];
   const evidenceCard = view.cards.find(card => card.id === target?.id);
+  const sampleCorner = target?.kind === 'extra' && evidenceCard?.sample ? sampleCorners[evidenceCard.code] : undefined;
   const done = view.cards.filter(card => !card.excluded && card.estimate).length;
   const total = view.cards.filter(card => !card.excluded).length;
   const sampleCapture = step === 'sample-camera' || (user.demo && step === 'capture');
@@ -363,7 +369,7 @@ export function Appraisal({ user, token, next }) {
           <span className="pill">{card.excluded ? '除外済み' : working === card.id ? '確認中…' : card.applied ? '申込み済み' : card.estimate?.id ? '保存済み' : '確認中の候補'}</span>
         </div>
         {!card.excluded && <>
-          <div className="appraisal-photos"><CardPicture card={card} />{(card.extra || card.sample && card.closeup) && <CardPicture card={card} extra />}</div>
+          <div className="appraisal-photos"><CardPicture card={card} />{card.extra && <CardPicture card={card} extra />}</div>
           {card.estimate && <ResultText result={card.estimate.result} range={card.estimate.range} />}
           <Note error>{card.error}</Note>
           {!card.applied && <div className="actions">
@@ -380,8 +386,9 @@ export function Appraisal({ user, token, next }) {
       title={target.kind === 'extra' ? '指定箇所を撮る' : 'このカードを撮り直す'}
       subject={evidenceCard.identifier || '選択したカード'}
       instruction={target.kind === 'extra' ? evidenceCard.estimate?.result.nextPhoto : 'このカードの表面と四隅を枠に入れてください。'}
-      onCancel={() => setStep('results')} onUse={() => applyEvidence('')}>
-      <CardPicture card={evidenceCard} extra={target.kind === 'extra'} />
+      photo={sampleCorner} photoAlt="このカードの右上の角を撮ったサンプル写真"
+      onCancel={() => setStep('results')} onUse={() => applyEvidence(sampleCorner || '')}>
+      {!sampleCorner && <CardPicture card={evidenceCard} />}
     </SampleCamera>}
     {step === 'evidence' && evidenceCard && <>
       <section className="panel stack">
