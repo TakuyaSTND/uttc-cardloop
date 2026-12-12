@@ -3,16 +3,18 @@ import { createRoot } from 'react-dom/client';
 import { api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle,
   yen, jump, listingPath, dmPath, tstamp } from './shared';
 import { Market, Authentication, Sell, Listing, Checkout, Account } from './market';
-import { TradeList } from './trades';
+import { TradeList, BalanceHistory } from './trades';
 import { Appraisal, SavedAppraisals } from './assessment';
+import { AuthenticityOperations } from './authenticity';
 import '../style.css';
 
 const authKey = 'cardloop-session';
 
-function Inbox({ token }) {
+function Inbox({ token, user }) {
   const load = useLoad(() => api('/inbox', { token }), [token]);
   return <section className="narrow stack">
     <PageTitle title="メッセージ" />
+    {user.demo && <Note>デモの相手は架空の利用者です。このログイン内にだけ会話が表示されます。</Note>}
     <Pending load={load}>{items => items.length ? <div className="stack">
       {items.map(item => <a key={item.listing_id + item.buyer_id} className="panel inbox-link" href={'#' + dmPath(item.listing_id, item.buyer_id)}>
         <div className="line"><strong>{item.title}</strong><small>{tstamp(item.created_at)}</small></div>
@@ -24,8 +26,10 @@ function Inbox({ token }) {
 }
 
 function Conversation({ id, buyer, user, token }) {
-  const endpoint = listingPath(id) + '/dm/' + encodeURIComponent(buyer);
-  const load = useLoad(() => Promise.all([api(listingPath(id)), api(endpoint, { token })]), [id, buyer, token]);
+  const listing = listingPath(id);
+  const source = id.startsWith('demo-listing-') ? '/demo' + listing : listing;
+  const endpoint = user.demo ? '/demo' + listing + '/dm' : listing + '/dm/' + encodeURIComponent(buyer);
+  const load = useLoad(() => Promise.all([api(source, { token }), api(endpoint, { token })]), [source, endpoint, token]);
   const action = useAction();
   const [message, setMessage] = useState('');
   function send(event) {
@@ -38,6 +42,7 @@ function Conversation({ id, buyer, user, token }) {
   }
   return <section className="narrow stack">
     <PageTitle title="出品についてのDM" back="/inbox" backLabel="メッセージ一覧へ" />
+    {user.demo && <Note>架空の相手とのデモです。返信は自動生成された定型文です。</Note>}
     <Pending load={load}>{([listing, messages]) => <>
       <div className="line"><a className="back" href={'#' + listingPath(id)}>{listing.title}</a>
         <Button onClick={load.refresh} variant="secondary">更新</Button></div>
@@ -69,7 +74,8 @@ function App() {
   const candidate = params.get('next') || '/';
   const pieces = path.split('/').slice(1);
   const [page, id, action, buyer] = pieces;
-  const isProtected = ['sell', 'account', 'trades', 'inbox', 'operations', 'demo-operations'].includes(page) || ['checkout', 'dm'].includes(action);
+  const isProtected = ['sell', 'account', 'trades', 'inbox', 'operations', 'demo-operations'].includes(page)
+    || ['checkout', 'dm'].includes(action) || (page === 'listings' && id?.startsWith('demo-listing-'));
 
   useEffect(() => {
     const update = () => {
@@ -133,16 +139,16 @@ function App() {
     const nextId = /^[a-zA-Z0-9-]{1,80}$/.test(candidate) ? candidate : '';
     const common = { token, user, refreshUser };
     if (page === 'login' || page === 'register') return <Authentication key={page} mode={page} next={authNext} signIn={signIn} {...authOptions} />;
-    if (user?.demo && (page === 'sell' || action === 'dm')) return <section className="narrow stack">
-      <Note>デモではサンプル査定と購入を体験できます。</Note>
-      <LinkButton href="/trades/new">トレカのサンプル査定へ</LinkButton>
-    </section>;
     if (page === 'listings' && id && action === 'checkout') return <Checkout key={route} id={id} preferredMethod={params.get('method')} {...common} />;
     if (page === 'listings' && id && action === 'dm' && buyer) return <Conversation key={route} id={id} buyer={buyer} {...common} />;
-    if (page === 'listings' && id) return <Listing key={route} id={id} user={user} />;
-    if (page === 'inbox') return <Inbox token={token} />;
+    if (page === 'listings' && id) return <Listing key={route} id={id} {...common} />;
+    if (page === 'inbox') return <Inbox {...common} />;
+    if (page === 'account' && id === 'balance') return <Pending load={settings}>{value => <BalanceHistory token={token} settings={value} />}</Pending>;
     if (page === 'account') return <Account {...common} signOut={signOut} />;
-    if (page === 'sell') return <Pending load={settings}>{value => <Sell token={token} settings={value} />}</Pending>;
+    if (page === 'sell') return <Pending load={settings}>{value => <Sell {...common} settings={value} />}</Pending>;
+    if (page === 'operations' && id === 'authenticity') return user.role === 'operator'
+      ? <AuthenticityOperations token={token} />
+      : <Note error>運営アカウントでログインしてください。</Note>;
     if (page === 'operations') return user.role === 'operator'
       ? <Pending load={settings}>{value => <TradeList key={route} {...common} operator selectedId={id} settings={value} />}</Pending>
       : <Note error>運営アカウントでログインしてください。</Note>;
@@ -152,9 +158,9 @@ function App() {
     if (page === 'trades') return <Pending load={settings}>{value => {
       if (id === 'new') return <Appraisal key={route} {...common} settings={value} next={nextId} />;
       if (id === 'saved') return <SavedAppraisals key={route} token={token} settings={value} next={nextId} />;
-      return <TradeList key={route} {...common} settings={value} next={nextId} />;
+      return <TradeList key={route} {...common} selectedId={id} settings={value} next={nextId} />;
     }}</Pending>;
-    return <Market />;
+    return <Market {...common} />;
   }
 
   const navigation = ['trades', 'operations', 'demo-operations'].includes(page) ? 'trades'
@@ -181,7 +187,7 @@ function App() {
           : <LinkButton href="/login" variant="ghost">ログイン</LinkButton>}
         {user?.role === 'operator'
           ? <LinkButton href="/operations" variant="secondary">運営画面</LinkButton>
-          : !user?.demo && <LinkButton href="/sell">出品する</LinkButton>}
+          : <LinkButton href="/sell">{user?.demo ? 'デモ出品' : '出品する'}</LinkButton>}
       </div>
     </div></header>
     <main id="content" tabIndex="-1" className={'page' + (detailView ? ' detail-page' : '')}>{show()}</main>

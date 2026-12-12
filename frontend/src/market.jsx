@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  api, apiPending, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
-  listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, PhotoChoice, moneyRows, tstamp,
+  api, apiPending, origin, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
+  listingPath, listingImage, dmPath, checkoutPath, tradePaths, photoData, moneyRows, tstamp,
 } from './shared';
+import { AuthenticityCheckout } from './authenticity';
 
 const categories = { cards: 'トレカ', accessories: '装飾品', other: 'その他' };
 const sampleCatalog = [
@@ -24,41 +25,119 @@ const listingCategory = item => item.category || sampleCategories.get(item.id) |
 const listingArt = item => item.id === 'sample-pouch' ? 'pouch' : item.art;
 const searchText = text => text.normalize('NFKC').toLowerCase().trim();
 
-const marketItems = () => apiPending ? Promise.resolve(sampleCatalog) : api('/listings');
-const marketItem = id => {
-  if (!apiPending) return api(listingPath(id));
+const isDemoListing = id => id.startsWith('demo-listing-');
+const primaryListingImage = item => isDemoListing(item.id) ? item.demo_images?.[0] : listingImage(item);
+const marketItems = async (user, token) => {
+  if (apiPending) return sampleCatalog;
+  if (!user?.demo) return api('/listings');
+  const [publicItems, demoItems] = await Promise.all([api('/listings'), api('/demo/listings', { token })]);
+  return [...demoItems, ...publicItems];
+};
+const marketItem = (id, token) => {
+  if (!apiPending) return isDemoListing(id) ? api('/demo' + listingPath(id), { token }) : api(listingPath(id));
   const item = sampleCatalog.find(sample => sample.id === id);
   return item ? Promise.resolve(item) : Promise.reject(new Error('表示例の商品が見つかりません。'));
 };
 
-function ListingGrid({ items }) {
+function useFavorites(user, token) {
+  const load = useLoad(async () => ({ token, items: user ? await api('/favorites', { token }) : [] }), [token, user?.id]);
+  const [changes, setChanges] = useState({});
+  const pending = useRef(new Set());
+  const [working, setWorking] = useState([]);
+  const action = useAction();
+  const entries = new Map((load.value?.token === token ? load.value.items : []).map(item => [item.id, item]));
+  for (const [id, entry] of Object.entries(changes)) {
+    if (entry.token !== token) continue;
+    if (entry.item) entries.set(id, entry.item);
+    else entries.delete(id);
+  }
+  function change(item, save) {
+    const key = token + ':' + item.id;
+    if (pending.current.has(key)) return;
+    pending.current.add(key);
+    setWorking([...pending.current]);
+    action.run(async () => {
+      try {
+        await api(listingPath(item.id) + '/favorite', { token, method: 'POST', data: { saved: save } });
+        setChanges(previous => ({ ...previous, [item.id]: { token, item: save ? item : null } }));
+      } finally {
+        pending.current.delete(key);
+        setWorking([...pending.current]);
+      }
+    });
+  }
+  return { entries, change, error: action.error || load.error, pending: load.pending, working, user, token };
+}
+
+function FavoriteButton({ item, favorites, compact = false }) {
+  if (!favorites || apiPending || isDemoListing(item.id)) return null;
+  const saved = favorites.entries.has(item.id);
+  return <Button type="button" variant={compact ? 'favorite-control' : 'secondary favorite-detail'}
+    aria-pressed={saved} aria-label={item.title + (saved ? 'のお気に入りを解除' : 'をお気に入りに保存')}
+    disabled={Boolean(favorites.user && (favorites.pending || favorites.working.includes(favorites.token + ':' + item.id)))}
+    onClick={() => favorites.user ? favorites.change(item, !saved) : jump('/login?next=' + encodeURIComponent(listingPath(item.id)))}>
+    <span aria-hidden="true">{saved ? '♥' : '♡'}</span>{!compact && (saved ? '保存済み' : 'お気に入り')}
+  </Button>;
+}
+
+function ListingGrid({ items, favorites, onOpen }) {
   if (!items.length) return <p className="empty">条件に合う出品がありません。</p>;
   return <div className="cards">
-    {items.map(item => <a key={item.id} className="listing" href={'#' + listingPath(item.id)}>
-      <div className="listing-visual">
-        <Art art={listingArt(item)} image={listingImage(item)} sold={item.sold} />
-        <strong className="listing-price">{yen(item.price)}</strong>
-      </div>
-      <div className="listing-info">
-        <h3>{item.title}</h3>
-        <p>{item.condition}{item.seller_id === 'sample-seller' && <span className="sample-label">サンプル</span>}</p>
-      </div>
-    </a>)}
+    {items.map(item => <article key={item.id} className="listing" data-listing-id={item.id}>
+      <a className="listing-link" href={'#' + listingPath(item.id)} onClick={onOpen ? event => onOpen(event, item.id) : undefined}>
+        <div className="listing-visual">
+          <Art art={listingArt(item)} image={primaryListingImage(item)} sold={item.sold} />
+          <strong className="listing-price">{yen(item.price)}</strong>
+        </div>
+        <div className="listing-info">
+          <h3>{item.title}</h3>
+          <p>{item.condition}{(item.seller_id === 'sample-seller' || isDemoListing(item.id)) && <span className="sample-label">サンプル</span>}</p>
+        </div>
+      </a>
+      <FavoriteButton item={item} favorites={favorites} compact />
+    </article>)}
   </div>;
 }
 
-export function Market() {
-  const listings = useLoad(marketItems, []);
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('');
-  const [sort, setSort] = useState('new');
-  const [onlyAvailable, setOnlyAvailable] = useState(false);
+let marketFilters = { query: '', category: '', sort: 'new', onlyAvailable: false, minPrice: '', maxPrice: '', conditions: [], open: false };
+let marketReturn = null;
+
+export function Market({ user, token }) {
+  const listings = useLoad(() => marketItems(user, token), [user?.demo, token]);
+  const favorites = useFavorites(user, token);
+  const [filters, setFilters] = useState(() => marketFilters);
+  const feed = useRef(null);
+  const { query, category, sort, onlyAvailable, minPrice, maxPrice, conditions, open } = filters;
+  function update(change) {
+    marketFilters = { ...marketFilters, ...change };
+    setFilters(marketFilters);
+  }
+  function rememberResult(event, id) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    marketReturn = { id, y: window.scrollY, offset: event.currentTarget.getBoundingClientRect().top };
+  }
+  useEffect(() => {
+    if (!listings.value || !marketReturn) return;
+    const destination = marketReturn;
+    const frame = requestAnimationFrame(() => {
+      const card = [...feed.current.querySelectorAll('[data-listing-id]')].find(node => node.dataset.listingId === destination.id);
+      if (card) {
+        window.scrollTo(0, window.scrollY + card.getBoundingClientRect().top - destination.offset);
+      } else {
+        window.scrollTo(0, destination.y);
+      }
+      marketReturn = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listings.value]);
   const keyword = searchText(query);
+  const words = keyword ? keyword.split(/\s+/) : [];
+  const badBudget = minPrice !== '' && maxPrice !== '' && Number(minPrice) > Number(maxPrice);
   return <>
     <div className="market-tools">
       <div className="market-search">
         <span className="ui-icon i-search" aria-hidden="true" />
-        <input aria-label="商品名で検索" type="search" placeholder="商品名で検索" value={query} onChange={e => setQuery(e.target.value)} />
+        <input aria-label="商品名・説明で検索" type="search" placeholder="商品名・説明で検索" value={query} onChange={event => update({ query: event.target.value })} />
       </div>
       <a className="market-trade" href="#/trades/new">
         <span className="ui-icon i-trade" aria-hidden="true" />
@@ -68,26 +147,59 @@ export function Market() {
     </div>
     <div className="market-categories" role="group" aria-label="商品カテゴリ">
       {Object.entries({ '': 'すべて', ...categories }).map(([key, label]) =>
-        <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</button>
+        <button key={key} type="button" aria-pressed={category === key} onClick={() => update({ category: key })}>{label}</button>
       )}
     </div>
-    <section className="market-feed" aria-labelledby="listings-title">
+    <section className="market-feed" aria-labelledby="listings-title" ref={feed}>
       <div className="feed-heading">
         <h1 id="listings-title">{keyword ? '検索結果' : '商品一覧'}</h1>
         <div className="filters">
-          <Button variant={onlyAvailable ? 'filter-chip selected' : 'filter-chip'} aria-pressed={onlyAvailable} onClick={() => setOnlyAvailable(value => !value)}>販売中のみ</Button>
-          <select aria-label="並び順" value={sort} onChange={e => setSort(e.target.value)}>
-            <option value="new">新着順</option><option value="price">価格が安い順</option>
+          <Button variant={onlyAvailable ? 'filter-chip selected' : 'filter-chip'} aria-pressed={onlyAvailable} onClick={() => update({ onlyAvailable: !onlyAvailable })}>販売中のみ</Button>
+          <select aria-label="並び順" value={sort} onChange={event => update({ sort: event.target.value })}>
+            <option value="new">新着順</option><option value="price">価格が安い順</option><option value="high">価格が高い順</option>
           </select>
         </div>
       </div>
       {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　公開APIの接続待ち。以下は表示例です。</p>}
       <Pending load={listings}>{items => {
-        const visible = items.filter(item => (!onlyAvailable || !item.sold)
+        const conditionOptions = [...new Set(items.map(item => item.condition).concat(conditions))];
+        const visible = badBudget ? [] : items.filter(item => (!onlyAvailable || !item.sold)
           && (!category || listingCategory(item) === category)
-          && searchText(item.title).includes(keyword));
+          && (minPrice === '' || item.price >= Number(minPrice))
+          && (maxPrice === '' || item.price <= Number(maxPrice))
+          && (conditions.length === 0 || conditions.includes(item.condition))
+          && words.every(word => searchText(item.title + ' ' + item.description).includes(word)));
         if (sort === 'price') visible.sort((a, b) => a.price - b.price);
-        return <ListingGrid items={visible} />;
+        if (sort === 'high') visible.sort((a, b) => b.price - a.price);
+        const filterCount = conditions.length + Number(minPrice !== '') + Number(maxPrice !== '');
+        return <>
+          <details className="market-refine" open={open} onToggle={event => {
+            if (event.currentTarget.open !== marketFilters.open) update({ open: event.currentTarget.open });
+          }}>
+            <summary>絞り込み{filterCount ? '（' + filterCount + '件）' : ''}</summary>
+            <div className="market-refine-fields">
+              <fieldset>
+                <legend>価格（円）</legend>
+                <div className="budget-inputs">
+                  <Field label="最低価格"><input type="number" inputMode="numeric" min="0" step="1" value={minPrice} onChange={event => update({ minPrice: event.target.value })} /></Field>
+                  <Field label="最高価格"><input type="number" inputMode="numeric" min="0" step="1" value={maxPrice} onChange={event => update({ maxPrice: event.target.value })} /></Field>
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend>商品の状態</legend>
+                <div className="market-condition-options">{conditionOptions.map(condition => <label key={condition}>
+                  <input type="checkbox" checked={conditions.includes(condition)} onChange={event => update({
+                    conditions: event.target.checked ? [...conditions, condition] : conditions.filter(value => value !== condition),
+                  })} />{condition}
+                </label>)}</div>
+              </fieldset>
+              {filterCount > 0 && <Button variant="ghost" onClick={() => update({ minPrice: '', maxPrice: '', conditions: [] })}>価格・状態をクリア</Button>}
+            </div>
+          </details>
+          <Note error>{badBudget && '最低価格は最高価格以下で入力してください。'}</Note>
+          <Note error>{favorites.error}</Note>
+          <ListingGrid items={visible} favorites={favorites} onOpen={rememberResult} />
+        </>;
       }}</Pending>
     </section>
   </>;
@@ -123,17 +235,20 @@ export function Authentication({ mode, next, signIn, demoLogin, loading }) {
   </section>;
 }
 
-export function Sell({ token, settings }) {
+const photoTypes = 'image/jpeg,image/png,image/webp';
+const listingImageLimit = 3;
+
+export function Sell({ user, token, settings }) {
   const [description, setDescription] = useState('');
-  const [image, setImage] = useState('');
+  const [images, setImages] = useState([]);
   const [photoBusy, setPhotoBusy] = useState(false);
-  const [photoKey, setPhotoKey] = useState(0);
+  const camera = useRef(null);
   const action = useAction();
   function submit(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
     action.run(async () => {
-      const result = await api('/listings', { token, method: 'POST', data: { ...data, price: Number(data.price), image } });
+      const result = await api(user?.demo ? '/demo/listings' : '/listings', { token, method: 'POST', data: { ...data, price: Number(data.price), images } });
       jump(listingPath(result.id));
     });
   }
@@ -146,11 +261,18 @@ export function Sell({ token, settings }) {
       setDescription(result.description);
     });
   }
-  function addPhoto(file) {
-    if (!file) return;
+  function addPhotos(event) {
+    const files = Array.from(event.currentTarget.files);
+    event.currentTarget.value = '';
+    if (!files.length) return;
     setPhotoBusy(true);
     action.run(async () => {
-      try { setImage(await photoData(file)); }
+      try {
+        if (images.length + files.length > listingImageLimit) throw new Error('出品写真は3枚までです。選ぶ枚数を減らしてください。');
+        const added = [];
+        for (const file of files) added.push(await photoData(file));
+        setImages(previous => [...previous, ...added]);
+      }
       finally { setPhotoBusy(false); }
     });
   }
@@ -159,15 +281,24 @@ export function Sell({ token, settings }) {
     <form className="stack" onSubmit={submit}>
       <section className="panel stack photo-panel">
         <h2>商品写真</h2>
-        <div className="photo-slot">
-          {image
-            ? <img src={image} alt="出品写真のプレビュー" />
-            : <span className="ui-icon i-camera" aria-hidden="true" />}
+        {images.length === 0 && <div className="photo-slot"><span className="ui-icon i-camera" aria-hidden="true" /></div>}
+        {images.length > 0 && <ol className="sell-photo-previews">
+          {images.map((image, index) => <li key={index}>
+            <div className="photo-slot"><img src={image} alt={'出品写真' + (index + 1) + 'のプレビュー'} /></div>
+            <span>{index === 0 ? '表紙' : (index + 1) + '枚目'}</span>
+            <Button variant="ghost" aria-label={'写真' + (index + 1) + 'を外す'} disabled={action.pending}
+              onClick={() => setImages(previous => previous.filter((_, position) => position !== index))}>外す</Button>
+          </li>)}
+        </ol>}
+        <div className="photo-choice">
+          <Field label={'出品写真（任意・' + images.length + ' / 3枚）'} hint="表面・裏面・傷や四隅など、状態の分かる写真を選んでください。">
+            <input className="photo-input" type="file" accept={photoTypes} multiple disabled={action.pending || images.length === listingImageLimit} onChange={addPhotos} />
+          </Field>
+          <input ref={camera} type="file" accept={photoTypes} capture="environment" disabled={action.pending || images.length === listingImageLimit} onChange={addPhotos} hidden />
+          <Button variant="secondary" aria-label="出品写真をカメラで撮る" disabled={action.pending || images.length === listingImageLimit}
+            onClick={() => camera.current?.click()}>カメラを開く</Button>
         </div>
-        <PhotoChoice key={photoKey} label="出品写真（任意）" hint="商品全体が写る明るい写真を選んでください。"
-          disabled={action.pending} onChoose={addPhoto} />
         {photoBusy && <p role="status">プレビューを準備中…</p>}
-        {image && <div><Button variant="ghost" disabled={action.pending} onClick={() => { setImage(''); setPhotoKey(value => value + 1); }}>写真を外す</Button></div>}
       </section>
       <section className="panel stack">
         <h2>商品情報</h2>
@@ -177,7 +308,7 @@ export function Sell({ token, settings }) {
           {Object.entries(categories).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></Field>
         <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
-        {settings.gemini && <details className="draft-tool">
+        {settings.gemini && !user?.demo && <details className="draft-tool">
           <summary>Geminiで商品説明を作る</summary>
           <div className="stack">
             <small>{settings.geminiMode === 'gemini-vertex' ? 'Gemini Enterprise Agent Platform' : 'Gemini Developer API'}</small>
@@ -194,19 +325,67 @@ export function Sell({ token, settings }) {
   </section>;
 }
 
-export function Listing({ id, user }) {
-  const load = useLoad(() => marketItem(id), [id]);
+function ListingGallery({ item }) {
+  const [selection, setSelection] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+  const dialog = useRef(null);
+  const images = item.demo_images || (item.has_image ? [
+    listingImage(item),
+    ...Array.from({ length: Math.max(0, (item.image_count || 1) - 1) }, (_, index) =>
+      origin + '/api' + listingPath(item.id) + '/images/' + (index + 2)),
+  ] : []);
+  const count = images.length;
+  const activeImage = images[selection];
+  const photoLabel = item.title + 'の写真' + (selection + 1);
+  function select(index) {
+    setSelection(index);
+    setZoomed(false);
+  }
+  function photoPicker() {
+    return <div className="gallery-thumbnails" role="group" aria-label="商品写真を切り替える">
+      {images.map((src, index) => <button key={index} type="button" aria-pressed={selection === index} aria-label={'写真' + (index + 1) + 'を表示'} onClick={() => select(index)}>
+        <img src={src} alt="" />
+      </button>)}
+    </div>;
+  }
+  return <div className="listing-gallery">
+    <Art art={listingArt(item)} title={activeImage ? photoLabel : item.title + 'の商品画像'} image={activeImage} sold={item.sold} />
+    {count > 0 && <div className="gallery-toolbar">
+      {count > 1 && photoPicker()}
+      <Button variant="secondary" onClick={() => dialog.current.showModal()}>写真を拡大</Button>
+    </div>}
+    {count > 0 && <dialog className="gallery-dialog" aria-label={item.title + 'の拡大写真'} ref={dialog} onClose={() => setZoomed(false)}>
+      <div className="gallery-dialog-title">
+        <strong>{selection + 1} / {count}</strong>
+        <Button variant="secondary" onClick={() => dialog.current.close()}>閉じる</Button>
+      </div>
+      <div className={'gallery-zoom-area' + (zoomed ? ' enlarged' : '')} tabIndex={0} role="region" aria-label={photoLabel + 'を拡大表示'}>
+        <img src={activeImage} alt={photoLabel} />
+      </div>
+      <div className="gallery-toolbar">
+        {count > 1 && photoPicker()}
+        <Button variant="secondary" aria-pressed={zoomed} onClick={() => setZoomed(value => !value)}>{zoomed ? '元の大きさ' : 'さらに拡大'}</Button>
+      </div>
+    </dialog>}
+  </div>;
+}
+
+export function Listing({ id, user, token }) {
+  const load = useLoad(() => marketItem(id, token), [id, token]);
+  const favorites = useFavorites(user, token);
   return <Pending load={load}>{item => <>
     <a className="back" href="#/">← マーケットへ</a>
     {apiPending && <p className="preview-banner" role="status"><strong>画面プレビュー</strong>　この商品は表示例です。</p>}
     <section className="split details">
-      <Art art={listingArt(item)} title={item.title + 'の商品画像'} image={listingImage(item)} sold={item.sold} />
+      <ListingGallery key={item.id} item={item} />
       <div className="item-body">
         <section className="panel stack item-summary">
           <div className="item-heading">
             <h1>{item.title}</h1>
             <p className="item-price">{yen(item.price)}</p>
           </div>
+          <div><FavoriteButton item={item} favorites={favorites} /></div>
+          <Note error>{favorites.error}</Note>
           <dl className="item-facts">
             <div><dt>商品の状態</dt><dd><span className="pill gray">{item.condition}</span></dd></div>
             <div><dt>出品者</dt><dd><span className="avatar" aria-hidden="true">{Array.from(item.seller)[0]}</span>{item.seller}</dd></div>
@@ -216,7 +395,8 @@ export function Listing({ id, user }) {
               : user?.id === item.seller_id
                 ? <LinkButton href="/inbox" variant="secondary">メッセージを確認</LinkButton>
                 : <>
-                    {!user?.demo && item.seller_id !== 'sample-seller' && <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
+                    {(user?.demo ? item.seller_id === 'sample-seller' : item.seller_id !== 'sample-seller') &&
+                      <LinkButton href={user ? dmPath(id, user.id) : '/login?next=' + encodeURIComponent(listingPath(id))} variant="secondary">出品者にDM</LinkButton>}
                     {!item.sold && <LinkButton href={checkoutPath(id)}>購入手続きへ</LinkButton>}
                     {item.sold && <Note>この商品は売り切れました。</Note>}
                   </>}
@@ -233,10 +413,29 @@ export function Listing({ id, user }) {
 export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
   const load = useLoad(() => api(listingPath(id)), [id]);
   const orders = useLoad(() => api('/orders', { token }), [token]);
+  const authenticityPath = listingPath(id) + '/authenticity';
+  const authenticity = useLoad(() => api(authenticityPath, { token }), [authenticityPath, token]);
+  const reviewAction = useAction();
+  const [requestedReview, setRequestedReview] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [method, setMethod] = useState(preferredMethod === 'balance' ? 'balance' : 'card');
   const action = useAction();
   const recorded = receipt || orders.value?.find(order => order.listing_id === id);
+  const review = authenticity.value?.review;
+  const reviewBlocked = Boolean((requestedReview || review) && review?.status !== 'passed');
+  function requestReview() {
+    reviewAction.run(async () => {
+      await api(authenticityPath, { token, method: 'POST' });
+      setRequestedReview(true);
+      authenticity.refresh();
+    });
+  }
+  function decideDemoReview(status) {
+    reviewAction.run(async () => {
+      await api('/demo/authenticity/' + encodeURIComponent(review.id), { token, method: 'POST', data: { status } });
+      authenticity.refresh();
+    });
+  }
   return <section className="narrow">
     <PageTitle title={recorded ? '購入完了' : '購入手続き'} back={listingPath(id)} backLabel="商品詳細へ" />
     <Pending load={load}>{item => {
@@ -249,6 +448,8 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
           <Art art={listingArt(item)} image={listingImage(item)} />
           <div><h2>{item.title}</h2><strong>{yen(item.price)}</strong></div>
         </div>
+        <AuthenticityCheckout gate={authenticity} action={reviewAction} requested={requestedReview}
+          inactive={Boolean(recorded || inactive)} demo={user.demo} onRequest={requestReview} onDecision={decideDemoReview} />
         <div className="panel stack">
           <div className="line"><h2>支払い内訳</h2><span className="pill gray">{user.demo ? 'デモ購入' : '模擬決済'}</span></div>
           {!recorded && !inactive && <fieldset className="payment-methods" disabled={action.pending}>
@@ -264,9 +465,15 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
               : <>
                 {limited && <Note error>残高充当後の不足額は、1回10,000円までです。</Note>}
                 <Note error>{action.error}</Note>
-                <Button disabled={orders.pending || action.pending || limited} onClick={() => action.run(async () => {
+                <Button disabled={orders.pending || action.pending || reviewAction.pending || reviewBlocked || limited} onClick={() => action.run(async () => {
                   try { setReceipt(await api(listingPath(id) + '/buy', { token, method: 'POST', data: { method, credit, payment } })); }
-                  catch (error) { if (error.status === 409) load.refresh(); throw error; }
+                  catch (error) {
+                    if (error.status === 409) {
+                      load.refresh();
+                      authenticity.refresh();
+                    }
+                    throw error;
+                  }
                   finally { await refreshUser().catch(() => {}); }
                 })}>{method === 'balance' ? '残高を使って購入する' : 'カードで購入する'}</Button>
               </>}
@@ -284,10 +491,12 @@ export function Checkout({ id, user, token, refreshUser, preferredMethod }) {
 
 export function Account({ user, token, signOut }) {
   const load = useLoad(() => api('/orders', { token }), [token]);
+  const favorites = useFavorites(user, token);
   const action = useAction();
   return <section className="narrow stack">
     <PageTitle title="アカウント" />
     <div className="panel line"><span>{user.name}</span><strong>購入残高 {yen(user.balance)}</strong>
+      <LinkButton variant="secondary" href="/account/balance">残高履歴を見る</LinkButton>
       <Button variant="secondary" disabled={action.pending} onClick={() => action.run(signOut)}>ログアウト</Button>
     </div>
     <Note error>{action.error}</Note>
@@ -298,5 +507,10 @@ export function Account({ user, token, signOut }) {
         {moneyRows(item.credit + item.payment, item.credit, item.payment)}
       </article>)}
     </div> : <p className="empty">購入履歴はまだありません。</p>}</Pending>
+    <h2>お気に入り</h2>
+    <Note error>{favorites.error}</Note>
+    {favorites.pending ? <p role="status">お気に入りを読み込み中…</p> : favorites.entries.size
+      ? <ListingGrid items={[...favorites.entries.values()]} favorites={favorites} />
+      : <p className="empty">お気に入りの商品はまだありません。</p>}
   </section>;
 }

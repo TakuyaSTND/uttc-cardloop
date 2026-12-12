@@ -59,8 +59,21 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/listings", wrap(a.listings))
 	mux.HandleFunc("GET /api/listings/{id}", wrap(a.listing))
 	mux.HandleFunc("GET /api/listings/{id}/image", wrap(a.listingImage))
+	mux.HandleFunc("GET /api/listings/{id}/images/{position}", wrap(a.extraListingImage))
+	mux.HandleFunc("GET /api/favorites", a.member(a.favorites))
+	mux.HandleFunc("POST /api/listings/{id}/favorite", a.member(a.setFavorite))
 	mux.HandleFunc("POST /api/listings", a.member(a.createListing))
 	mux.HandleFunc("POST /api/listings/{id}/buy", a.member(a.buy))
+	mux.HandleFunc("GET /api/demo/listings", a.member(a.demoListings))
+	mux.HandleFunc("POST /api/demo/listings", a.member(a.createDemoListing))
+	mux.HandleFunc("GET /api/demo/listings/{id}", a.member(a.demoListing))
+	mux.HandleFunc("GET /api/demo/listings/{id}/dm", a.member(a.demoMessages))
+	mux.HandleFunc("POST /api/demo/listings/{id}/dm", a.member(a.sendDemoMessage))
+	mux.HandleFunc("GET /api/listings/{id}/authenticity", a.member(a.authenticityStatus))
+	mux.HandleFunc("POST /api/listings/{id}/authenticity", a.member(a.requestAuthenticity))
+	mux.HandleFunc("POST /api/demo/authenticity/{id}", a.member(a.reviewDemoAuthenticity))
+	mux.HandleFunc("GET /api/operations/authenticity", a.member(a.authenticityQueue))
+	mux.HandleFunc("POST /api/operations/authenticity/{id}", a.member(a.reviewAuthenticity))
 	mux.HandleFunc("GET /api/orders", a.member(a.orders))
 	mux.HandleFunc("GET /api/inbox", a.member(a.inbox))
 	mux.HandleFunc("GET /api/listings/{id}/dm/{buyer}", a.member(a.messages))
@@ -72,6 +85,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/estimates/{id}/image", a.member(a.estimateImage))
 	mux.HandleFunc("POST /api/trades", a.member(a.requestTrade))
 	mux.HandleFunc("GET /api/trades", a.member(a.trades))
+	mux.HandleFunc("GET /api/balance/history", a.member(a.balanceHistory))
 	mux.HandleFunc("GET /api/operations/trades", a.member(a.operations))
 	mux.HandleFunc("GET /api/trades/{id}/image", a.member(a.tradeImage))
 	mux.HandleFunc("POST /api/trades/{id}/action", a.member(a.transition))
@@ -128,7 +142,11 @@ func jsonResponse(w http.ResponseWriter, status int, value any) error {
 }
 
 func input(w http.ResponseWriter, r *http.Request, target any) error {
-	reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, 3<<20))
+	return inputWithLimit(w, r, target, 3<<20)
+}
+
+func inputWithLimit(w http.ResponseWriter, r *http.Request, target any, maxBytes int64) error {
+	reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
 	if err := reader.Decode(target); err != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
@@ -209,9 +227,13 @@ func (a *app) member(handler memberEndpoint) http.HandlerFunc {
 		}
 		if u.Demo {
 			switch r.Pattern {
-			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "GET /api/estimates",
+			case "GET /api/me", "GET /api/orders", "GET /api/inbox", "GET /api/trades", "GET /api/estimates", "GET /api/balance/history",
 				"POST /api/estimates", "POST /api/cards/detect", "POST /api/trades", "POST /api/trades/{id}/action",
-				"POST /api/listings/{id}/buy", "POST /api/logout":
+				"POST /api/listings/{id}/buy", "GET /api/listings/{id}/authenticity", "POST /api/listings/{id}/authenticity",
+				"GET /api/demo/listings", "POST /api/demo/listings", "GET /api/demo/listings/{id}",
+				"GET /api/demo/listings/{id}/dm", "POST /api/demo/listings/{id}/dm",
+				"POST /api/demo/authenticity/{id}", "POST /api/logout",
+				"GET /api/favorites", "POST /api/listings/{id}/favorite":
 			default:
 				return rejected(403, "デモではサンプル写真の査定を試せます。")
 			}

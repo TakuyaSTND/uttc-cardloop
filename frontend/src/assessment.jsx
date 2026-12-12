@@ -4,7 +4,8 @@ import auroraCorner from '../art/corner-aurora.webp';
 import tidalCorner from '../art/corner-tidal.webp';
 import atlasCorner from '../art/corner-atlas.webp';
 import groveCorner from '../art/corner-grove.webp';
-import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, useAction, useLoad, yen } from './shared';
+import { api, Art, Button, checkoutPath, jump, LinkButton, listingPath, Note, PageTitle, Pending, photoData, tradePaths, tstamp, useAction, useLoad, yen } from './shared';
+import './appraisal.css';
 
 // Coordinates on the demo tabletop photo, in the same 0–1000 units as the detection API.
 const sampleTableBounds = {
@@ -14,6 +15,26 @@ const sampleTableBounds = {
   other: { top: 481, left: 518, bottom: 926, right: 857 },
 };
 const sampleCorners = { aurora: auroraCorner, tidal: tidalCorner, atlas: atlasCorner, other: groveCorner };
+const evidenceParts = { front: '表面', back: '裏面', corner: '角', surface: '表面の状態', other: '追加写真' };
+const evidencePart = guide => guide?.includes('裏面') && !guide.includes('角') ? 'back'
+  : guide?.includes('角') ? 'corner' : guide?.includes('表面') ? 'surface' : 'other';
+
+function PurchaseSource({ next, compact }) {
+  if (!next) return null;
+  return <PurchaseSourceDetails id={next} compact={compact} />;
+}
+
+function PurchaseSourceDetails({ id, compact }) {
+  const load = useLoad(() => api(listingPath(id)), [id]);
+  return <aside className={'purchase-source' + (compact ? ' in-camera' : '')} aria-label="査定のきっかけになった商品">
+    <div>
+      <small>購入元の商品</small>
+      <p>{load.value?.title || (load.pending ? '商品を確認中…' : '元の商品')}</p>
+      {load.value && <strong>{yen(load.value.price)}</strong>}
+    </div>
+    <LinkButton variant="secondary" href={checkoutPath(id) + '?method=card'}>通常の購入に戻る</LinkButton>
+  </aside>;
+}
 
 const emptyDraft = () => ({ original: '', sample: false, cards: [] });
 let database;
@@ -107,7 +128,7 @@ function Capture({ onPhoto, onSample, busy }) {
   </section>;
 }
 
-function SampleCamera({ title, subject, instruction, photo, photoAlt = '4枚のサンプルカード', children, onCancel, onUse }) {
+function SampleCamera({ title, subject, instruction, photo, photoAlt = '4枚のサンプルカード', children, onCancel, onUse, source }) {
   const [captured, setCaptured] = useState(false);
   const [photoState, setPhotoState] = useState(photo ? 'loading' : 'ready');
   const shutter = useRef(null);
@@ -137,6 +158,7 @@ function SampleCamera({ title, subject, instruction, photo, photoAlt = '4枚の�
       </div>
       <span className="sample-camera-tag">サンプル</span>
     </header>
+    {source}
     <div className="sample-camera-scene">
       <p className="sample-camera-instruction">{captured ? 'この写真を使うか、撮り直してください。' : instruction}</p>
       <div className="sample-camera-image">
@@ -181,17 +203,21 @@ function CardPicture({ card, extra = false }) {
 const routeTitle = { more_photo: '追加撮影が必要', estimate: '写真による概算', operator_review: '運営確認へ' };
 const modeTitle = { demo: 'サンプル写真', 'gemini-vertex': 'Geminiの写真所見', 'gemini-api': 'Geminiの写真所見', manual: '運営による確認' };
 
-function ResultText({ result, range }) {
+function ResultText({ result, range, identifier }) {
   if (!result) return null;
   return <div className="stack">
     <div className="line"><h3>{routeTitle[result.route]}</h3><span className="pill gray">{modeTitle[result.mode]}</span></div>
-    {range && <div className="estimate-amount"><small>デモ用価格表による概算</small>
-      <p className="amount">{yen(range[0])} 〜 {yen(range[1])}</p>
-    </div>}
-    {result.features && <p>{result.features}</p>}
-    {result.condition && <p className="muted">{result.condition}</p>}
-    {result.nextPhoto && <p className="capture-guide">{result.nextPhoto}</p>}
-    {result.route === 'operator_review' && <p className="muted">写真を保管しました。運営確認後に最終金額を案内します。</p>}
+    <dl className="appraisal-facts">
+      <div><dt>識別候補</dt><dd>{result.identifier || identifier || '写真から特定できませんでした'}</dd></div>
+      {result.features && <div><dt>写真で確認できた特徴</dt><dd>{result.features}</dd></div>}
+      {result.condition && <div><dt>写真で確認できた状態</dt><dd>{result.condition}</dd></div>}
+      <div><dt>価格の根拠</dt><dd>{range ?
+        <><strong>{yen(range[0])} 〜 {yen(range[1])}</strong><br />サンプル価格表の範囲です。成約例の照会は行っていません。</> :
+        '確認済みの成約例がないため、写真だけでは金額を提示していません。'}</dd></div>
+      {result.nextPhoto && <div><dt>保留理由と次にすること</dt><dd className="capture-guide">写真の情報が不足しています。{result.nextPhoto}</dd></div>}
+      {result.route === 'operator_review' && <div><dt>保留理由と次にすること</dt><dd>写真だけでは価格を確定できません。保存した写真を使って下取りを申し込むと、運営が確認します。</dd></div>}
+      {range && <div><dt>次にすること</dt><dd>このカードで下取りを申し込めます。購入残高は検品後の最終額に同意すると確定します。</dd></div>}
+    </dl>
   </div>;
 }
 
@@ -237,10 +263,15 @@ export function Appraisal({ user, token, next }) {
         code: card.code, sample: card.sample, sampleCloseup: card.closeup,
         photo: card.sample ? '' : card.front, extraPhoto: card.sample ? '' : card.extra,
         manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID, identifier: card.identifier,
+        expectedRevision: card.savedRevision, photoSlot: card.replaceID ? card.photoSlot : card.extra ? 'both' : 'front',
+        photoPart: card.photoPart,
       };
       const result = await api('/estimates', { token, method: 'POST', data });
       if (draft.current.cards.some(item => item.id === card.id && item.revision === revision)) {
-        patchCard(card.id, { estimate: result, error: '', replaceID: result.id || card.replaceID });
+        patchCard(card.id, {
+          estimate: result, error: '', replaceID: result.id || card.replaceID, savedRevision: result.revision || card.savedRevision,
+          history: (card.history || []).map(shot => shot.revision === revision ? { ...shot, result: result.result, range: result.range } : shot),
+        });
       }
     } catch (error) {
       if (draft.current.cards.some(item => item.id === card.id && item.revision === revision)) {
@@ -260,9 +291,12 @@ export function Appraisal({ user, token, next }) {
       const tabletop = sample && original === sampleTable;
       const cards = await Promise.all(found.cards.map(async (candidate, i) => {
         const card = tabletop ? { ...candidate, ...sampleTableBounds[candidate.code] } : candidate;
+        const revision = crypto.randomUUID();
+        const front = !sample || tabletop ? await cropPhoto(original, card) : '';
         return {
-          ...card, id: crypto.randomUUID(), revision: crypto.randomUUID(), sample, closeup: sample && i > 0,
-          front: !sample || tabletop ? await cropPhoto(original, card) : '', extra: '', manual: found.mode === 'manual',
+          ...card, id: crypto.randomUUID(), revision, sample, closeup: sample && i > 0,
+          front, extra: '', manual: found.mode === 'manual',
+          history: [{ id: revision + '-front', revision, part: 'front', code: card.code, sample, image: front, at: new Date().toISOString() }],
         };
       }));
       update({ cards, reviewed: false });
@@ -294,7 +328,16 @@ export function Appraisal({ user, token, next }) {
     const change = target.kind === 'extra'
       ? { extra: photo, closeup: card.sample || card.closeup }
       : { front: card.sample ? card.front : photo, extra: '', closeup: false, manual: false };
-    const revised = { ...card, ...change, revision: crypto.randomUUID(), error: '', estimate: null };
+    const revision = crypto.randomUUID();
+    const part = target.kind === 'extra' ? evidencePart(card.estimate?.result.nextPhoto) : 'front';
+    const shot = {
+      id: revision + '-' + target.kind, revision, part, code: card.code, sample: card.sample,
+      image: photo || (target.kind === 'front' && card.sample ? card.front : ''), at: new Date().toISOString(),
+    };
+    const revised = {
+      ...card, ...change, revision, error: '', estimate: null, photoSlot: target.kind, photoPart: part,
+      history: [...(card.history || []), shot],
+    };
     patchCard(card.id, revised);
     setStep('results');
     action.run(() => assess(revised));
@@ -329,9 +372,11 @@ export function Appraisal({ user, token, next }) {
   return <section className="narrow stack appraisal">
     {!sampleCapture && step !== 'sample-evidence' &&
       <PageTitle title={titles[step]} back={back} backLabel={next ? '購入手続きへ戻る' : '下取り一覧へ'} />}
+    {!sampleCapture && step !== 'sample-evidence' && <PurchaseSource next={next} />}
     <Note error>{storageError}</Note>
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
     {sampleCapture && <SampleCamera key="sample-overview" title="カードを撮る"
+      source={<PurchaseSource next={next} compact />}
       instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleTable} onCancel={cancelSample}
       onUse={() => chooseOriginal(sampleTable, true)} />}
     {step === 'capture' && !user.demo && <>
@@ -370,7 +415,8 @@ export function Appraisal({ user, token, next }) {
         </div>
         {!card.excluded && <>
           <div className="appraisal-photos"><CardPicture card={card} />{card.extra && <CardPicture card={card} extra />}</div>
-          {card.estimate && <ResultText result={card.estimate.result} range={card.estimate.range} />}
+          {card.estimate && <ResultText result={card.estimate.result} range={card.estimate.range} identifier={card.identifier} />}
+          <CardEvidenceHistory evidence={card.history} />
           <Note error>{card.error}</Note>
           {!card.applied && <div className="actions">
             {!card.estimate?.id && (card.error || !card.estimate) && <Button disabled={action.pending} onClick={() => action.run(() => assess(card))}>このカードを査定</Button>}
@@ -383,6 +429,7 @@ export function Appraisal({ user, token, next }) {
       <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定を開く</LinkButton>
     </>}
     {step === 'sample-evidence' && evidenceCard && <SampleCamera key={evidenceCard.id + target.kind}
+      source={<PurchaseSource next={next} compact />}
       title={target.kind === 'extra' ? '指定箇所を撮る' : 'このカードを撮り直す'}
       subject={evidenceCard.identifier || '選択したカード'}
       instruction={target.kind === 'extra' ? evidenceCard.estimate?.result.nextPhoto : 'このカードの表面と四隅を枠に入れてください。'}
@@ -411,17 +458,42 @@ export function Appraisal({ user, token, next }) {
   </section>;
 }
 
-function SavedPhoto({ item, token, extra }) {
+function SavedPhoto({ item, token, extra, evidence, trade = false }) {
   const [image, setImage] = useState('');
   useEffect(() => {
     let current = true;
     let url;
-    api('/estimates/' + encodeURIComponent(item.id) + '/image' + (extra ? '?view=extra' : ''), { token, raw: true }).then(blob => {
+    const path = (trade ? '/trades/' : '/estimates/') + encodeURIComponent(item.id) + '/image';
+    const query = evidence ? '?evidence=' + encodeURIComponent(evidence.id) : extra ? '?view=extra' : '';
+    api(path + query, { token, raw: true }).then(blob => {
       if (current) { url = URL.createObjectURL(blob); setImage(url); }
     }).catch(() => {});
     return () => { current = false; if (url) URL.revokeObjectURL(url); };
-  }, [item.id, token, extra]);
-  return image && <img className="appraisal-evidence" src={image} alt={extra ? '保存された追加写真' : '保存された表面写真'} />;
+  }, [item.id, token, extra, evidence?.id, trade]);
+  return image && <img className="appraisal-evidence" src={image} alt={evidence ? evidenceParts[evidence.part] : extra ? '保存された追加写真' : '保存された表面写真'} loading="lazy" />;
+}
+
+export function CardEvidenceHistory({ evidence, item, token, trade }) {
+  const [open, setOpen] = useState(false);
+  if (!evidence?.length) return null;
+  const latestByPart = new Map(evidence.map(shot => [shot.part, shot.id]));
+  return <details className="evidence-history" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>このカードの撮影履歴（{evidence.length}枚）</summary>
+    {open && <ul className="evidence-history-list">
+      {[...evidence].reverse().map(shot => <li key={shot.id}>
+        <div className="line">
+          <strong>{evidenceParts[shot.part] || '追加写真'}</strong>
+          <small>{latestByPart.get(shot.part) === shot.id ? 'この部位の最新' : '過去の撮影'} · {tstamp(shot.at)}</small>
+        </div>
+        {shot.image ? <img className="appraisal-evidence" src={shot.image} alt={evidenceParts[shot.part]} loading="lazy" />
+          : shot.sample ? shot.part !== 'front' && sampleCorners[shot.code] ?
+            <img className="appraisal-evidence" src={sampleCorners[shot.code]} alt="サンプルの追加写真" loading="lazy" />
+            : <CardPicture card={{ code: shot.code, sample: true }} />
+          : item && <SavedPhoto item={item} token={token} evidence={shot} trade={trade} />}
+        {shot.result && <p>{routeTitle[shot.result.route]}{shot.result.condition && ' · ' + shot.result.condition}</p>}
+      </li>)}
+    </ul>}
+  </details>;
 }
 
 export function SavedAppraisals({ token, settings, next }) {
@@ -429,6 +501,7 @@ export function SavedAppraisals({ token, settings, next }) {
   const action = useAction();
   return <section className="narrow stack">
     <PageTitle title="保存した査定" back={'/trades' + tradePaths(next)} backLabel="下取り一覧へ" />
+    <PurchaseSource next={next} />
     <Pending load={load}>{items => items.length ? items.map(item => {
       const entry = settings.catalog[item.catalog_code];
       return <article className="panel stack" key={item.id}>
@@ -439,6 +512,7 @@ export function SavedAppraisals({ token, settings, next }) {
           {item.result.mode === 'demo' && <CardPicture card={{ code: item.catalog_code, sample: true }} />}
         </div>
         <ResultText result={item.result} range={item.result.route === 'estimate' && entry?.low != null && [entry.low, entry.high]} />
+        <CardEvidenceHistory evidence={item.evidence} item={item} token={token} />
         <Button disabled={action.pending} onClick={() => action.run(async () => {
           await api('/trades', { token, method: 'POST', data: { estimateId: item.id } });
           jump('/trades' + tradePaths(item.source_listing || next));

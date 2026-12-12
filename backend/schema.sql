@@ -31,6 +31,24 @@ CREATE TABLE IF NOT EXISTS listings (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '' CHECK (category IN ('', 'cards', 'accessories', 'other'));
+CREATE TABLE IF NOT EXISTS listing_extra_images (
+  listing_id text NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+  position smallint NOT NULL CHECK (position BETWEEN 2 AND 3),
+  image text NOT NULL,
+  PRIMARY KEY (listing_id, position)
+);
+CREATE TABLE IF NOT EXISTS listing_favorites (
+  account_id text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  listing_id text NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, listing_id)
+);
+CREATE TABLE IF NOT EXISTS demo_listing_favorites (
+  account_id text NOT NULL REFERENCES demo_accounts(id) ON DELETE CASCADE,
+  listing_id text NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, listing_id)
+);
 CREATE TABLE IF NOT EXISTS orders (
   listing_id text PRIMARY KEY REFERENCES listings(id),
   buyer_id text NOT NULL REFERENCES accounts(id),
@@ -94,3 +112,53 @@ CREATE TABLE IF NOT EXISTS demo_estimates (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS demo_estimates_owner ON demo_estimates(account_id);
+CREATE TABLE IF NOT EXISTS demo_listings (
+  id text PRIMARY KEY,
+  account_id text NOT NULL REFERENCES demo_accounts(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  condition text NOT NULL,
+  description text NOT NULL,
+  price integer NOT NULL CHECK (price BETWEEN 1 AND 1000000),
+  category text NOT NULL CHECK (category IN ('', 'cards', 'accessories', 'other')),
+  images jsonb NOT NULL DEFAULT '[]',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS demo_listings_account ON demo_listings(account_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS demo_messages (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  account_id text NOT NULL REFERENCES demo_accounts(id) ON DELETE CASCADE,
+  listing_id text NOT NULL,
+  mine boolean NOT NULL,
+  peer text NOT NULL,
+  body text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS demo_messages_account ON demo_messages(account_id, listing_id, id);
+CREATE TABLE IF NOT EXISTS authenticity_reviews (
+  buyer_id text NOT NULL REFERENCES accounts(id),
+  listing_id text NOT NULL REFERENCES listings(id),
+  id text PRIMARY KEY,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'passed', 'failed')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (buyer_id, listing_id)
+);
+CREATE TABLE IF NOT EXISTS demo_authenticity_reviews (
+  buyer_id text NOT NULL REFERENCES demo_accounts(id) ON DELETE CASCADE,
+  listing_id text NOT NULL REFERENCES listings(id),
+  id text PRIMARY KEY,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'passed', 'failed')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reviewed_at timestamptz,
+  UNIQUE (buyer_id, listing_id)
+);
+ALTER TABLE estimates ADD COLUMN IF NOT EXISTS evidence_history jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS evidence_history jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE estimates ADD COLUMN IF NOT EXISTS current_revision text NOT NULL DEFAULT '';
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS current_revision text NOT NULL DEFAULT '';
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS inspection_note text NOT NULL DEFAULT '';
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS inspection_note text NOT NULL DEFAULT '';
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS completed_at timestamptz;
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS completed_at timestamptz;
+ALTER TABLE demo_estimates ADD COLUMN IF NOT EXISTS return_phase text NOT NULL DEFAULT ''
+ CHECK (return_phase IN ('', 'requested', 'shipped', 'completed'));

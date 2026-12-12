@@ -1,0 +1,92 @@
+.purchase-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  padding: .55rem .8rem;
+  border: 1px solid #dedbe5;
+  border-radius: .65rem;
+  background: #fff;
+}
+
+.purchase-source p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.purchase-source .button,
+.purchase-source .btn {
+  flex: none;
+  text-align: center;
+}
+
+.purchase-source.in-camera {
+  margin: 0 .8rem;
+  color: #fff;
+  background: #211e27;
+  border-color: #494551;
+}
+
+.purchase-source.in-camera a {
+  color: #201b25;
+  background: #fff;
+}
+
+.appraisal-facts,
+.appraisal-facts dd {
+  margin: 0;
+}
+
+.appraisal-facts > div {
+  padding: .4rem 0;
+}
+
+.appraisal-facts dt {
+  font-weight: 700;
+}
+
+.trade-price-review {
+  background: #f6f3fa;
+  border-radius: .65rem;
+  padding: .55rem .75rem;
+}
+
+.inspection-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evidence-history summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  align-content: center;
+  font-weight: 700;
+}
+
+.evidence-history-list,
+.balance-events {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: .55rem;
+}
+
+.evidence-history-list li {
+  border-top: 1px solid #dedbe5;
+  padding-block: .55rem;
+  display: grid;
+  gap: .35rem;
+}
+
+.evidence-history-list img {
+  display: block;
+  width: min(100%, 13rem);
+  max-height: 12rem;
+  object-fit: contain;
+}
+
+.evidence-history-list p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

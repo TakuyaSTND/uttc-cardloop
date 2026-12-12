@@ -35,7 +35,7 @@ func (a *app) transitionDemo(w http.ResponseWriter, r *http.Request, u account, 
 		if err != nil {
 			return trade{}, err
 		}
-		current, changed, err := advanceTrade(current, data, true, true)
+		current, changed, err := advanceDemoTrade(current, data)
 		if err != nil || !changed {
 			return current, err
 		}
@@ -44,13 +44,37 @@ func (a *app) transitionDemo(w http.ResponseWriter, r *http.Request, u account, 
 				return trade{}, err
 			}
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE demo_estimates SET status=$1,final_amount=$2 WHERE id=$3 AND account_id=$4", current.Status, current.FinalAmount, id, owner)
+		_, err = tx.ExecContext(ctx, `UPDATE demo_estimates SET status=$1,final_amount=$2,inspection_note=$3,return_phase=$4,
+      completed_at=CASE WHEN $1='completed' THEN COALESCE(completed_at,now()) ELSE completed_at END
+      WHERE id=$5 AND account_id=$6`, current.Status, current.FinalAmount, current.InspectionNote, current.ReturnPhase, id, owner)
 		return current, err
 	})
 	if err != nil {
 		return err
 	}
 	return jsonResponse(w, 200, result)
+}
+
+func advanceDemoTrade(current trade, action tradeAction) (trade, bool, error) {
+	switch action.Action {
+	case "ship_return", "receive_return":
+		from, to := "requested", "shipped"
+		if action.Action == "receive_return" {
+			from, to = "shipped", "completed"
+		}
+		if current.Status != "returned" || current.ReturnPhase != from && current.ReturnPhase != to {
+			return current, false, rejected(409, "返送の進行状況を確認してください。")
+		}
+		changed := current.ReturnPhase != to
+		current.ReturnPhase = to
+		return current, changed, nil
+	default:
+		result, changed, err := advanceTrade(current, action, true, true)
+		if changed && result.Status == "returned" {
+			result.ReturnPhase = "requested"
+		}
+		return result, changed, err
+	}
 }
 
 func (a *app) buyDemo(w http.ResponseWriter, r *http.Request, u account, id string, data checkoutInput) error {
@@ -65,6 +89,9 @@ func (a *app) buyDemo(w http.ResponseWriter, r *http.Request, u account, id stri
 		existing, err := readOrder(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM demo_orders WHERE buyer_id=$1 AND listing_id=$2", u.ID, id))
 		if !errors.Is(err, sql.ErrNoRows) {
 			return existing, err
+		}
+		if err := lookupAuthenticity(ctx, tx, u, id); err != nil {
+			return order{}, err
 		}
 		err = tx.QueryRowContext(ctx, "SELECT price,title FROM listings WHERE id=$1", id).Scan(&price, &title)
 		if errors.Is(err, sql.ErrNoRows) {

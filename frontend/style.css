@@ -842,6 +842,62 @@ small {
   background: #efe0f4;
   border-color: #9768b3;
 }
+.market-refine {
+  margin-bottom: 10px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+}
+.market-refine summary {
+  width: fit-content;
+  padding: 2px 0;
+  color: var(--purple);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.market-refine-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem 1.1rem;
+  padding: 8px 0;
+}
+.market-refine-fields fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.market-refine-fields legend {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 800;
+}
+.budget-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 9rem));
+  gap: 8px;
+}
+.market-condition-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 44px;
+  align-items: center;
+}
+.market-condition-options label {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 13px;
+}
+.market-condition-options input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--purple);
+}
 .preview-banner {
   color: #544662;
   background: #ede6f1;
@@ -852,7 +908,42 @@ small {
   font-size: 13px;
 }
 .listing {
+  position: relative;
   border-radius: 16px;
+}
+.listing-link {
+  display: block;
+  height: 100%;
+}
+.listing-link:focus-visible {
+  outline-offset: -3px;
+}
+.favorite-control {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  border-color: #dacde5;
+  background: var(--surface);
+  color: var(--purple);
+  font-size: 24px;
+}
+.favorite-detail {
+  gap: 7px;
+}
+.favorite-detail span {
+  font-size: 20px;
+  line-height: 1;
+}
+.favorite-control[aria-pressed="true"],
+.favorite-detail[aria-pressed="true"] {
+  background: #f1e4f5;
+  color: var(--purple);
 }
 .listing-visual {
   position: relative;
@@ -986,6 +1077,75 @@ small {
   object-fit: contain;
   background: #e7e1e7;
 }
+.listing-gallery,
+.gallery-toolbar {
+  min-width: 0;
+}
+.gallery-toolbar,
+.gallery-dialog-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.gallery-thumbnails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.gallery-thumbnails button {
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.gallery-thumbnails button[aria-pressed="true"] {
+  border: 2px solid var(--purple);
+}
+.gallery-thumbnails img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.gallery-dialog {
+  color: var(--ink);
+  background: var(--surface);
+  width: min(760px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.gallery-dialog::backdrop {
+  background: #221a2ab5;
+}
+.gallery-dialog-title {
+  margin: 0 0 8px;
+}
+.gallery-zoom-area {
+  overflow: auto;
+  max-height: 64vh;
+  background: #eee8f1;
+  border-radius: 8px;
+}
+.gallery-zoom-area img {
+  display: block;
+  width: 100%;
+  max-height: 64vh;
+  object-fit: contain;
+}
+.gallery-zoom-area.enlarged img {
+  width: 200%;
+  max-width: none;
+  max-height: none;
+}
 .checkout-item {
   display: flex;
   align-items: center;
@@ -1032,6 +1192,30 @@ small {
   display: block;
   max-height: 230px;
   object-fit: contain;
+}
+.sell-photo-previews {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.sell-photo-previews li {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+.sell-photo-previews .photo-slot {
+  width: 100%;
+  min-height: 0;
+  aspect-ratio: 1;
+}
+.sell-photo-previews img {
+  width: 100%;
+  height: 100%;
 }
 .photo-input {
   border-style: dashed;

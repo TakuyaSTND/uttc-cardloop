@@ -15,6 +15,7 @@ import {
   checkoutPath,
   tstamp,
 } from "./shared";
+import { CardEvidenceHistory } from "./assessment";
 
 const statusNames = {
   review: "発送前の運営確認待ち",
@@ -26,6 +27,7 @@ const statusNames = {
   cancelled: "取り消し",
   returned: "返送扱い",
 };
+const returnNames = { requested: "返送受付", shipped: "返送中", completed: "返送完了" };
 const memberNext = {
   review: "運営が写真を確認しています。発送の案内をお待ちください。",
   requested: "カードを送る手続きを記録してください。",
@@ -94,13 +96,13 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
   const action = useAction();
   const index = steps.findIndex(([step]) => step === item.status);
   const entry = settings.catalog[item.catalog_code];
-  function transition(name, amount) {
+  function transition(name, amount, note) {
     action.run(async () => {
       try {
         await api("/trades/" + encodeURIComponent(item.id) + "/action", {
           token,
           method: "POST",
-          data: { action: name, amount },
+          data: { action: name, amount, note },
         });
       } catch (error) {
         if (error.status === 409) await refresh();
@@ -110,9 +112,10 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
     });
   }
   const mayCancel = ["review", "requested"].includes(item.status);
-  const displayedAmount =
-    ["offered", "completed", "returned"].includes(item.status) &&
-    item.final_amount !== null;
+  const displayedAmount = item.final_amount != null;
+  const estimated = item.result.route === "estimate" && entry?.low != null ? [entry.low, entry.high] : null;
+  const difference = estimated && displayedAmount ? item.final_amount - item.amount : null;
+  const returnName = returnNames[item.return_phase];
   return (
     <article className="panel stack">
       <div className="line">
@@ -123,10 +126,12 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
             {tstamp(item.created_at)}
           </small>
         </div>
-        <span className="pill">{statusNames[item.status]}</span>
+        <span className="pill">{returnName || statusNames[item.status]}</span>
       </div>
-      {demo && !operator && ['review', 'shipped', 'received'].includes(item.status) &&
-        <LinkButton variant="secondary" href={'/demo-operations/' + encodeURIComponent(item.id) + tradePaths(item.source_listing || next)}>デモ運営で検品する</LinkButton>}
+      {demo && !operator && (['review', 'shipped', 'received'].includes(item.status) || item.return_phase === "requested") &&
+        <LinkButton variant="secondary" href={'/demo-operations/' + encodeURIComponent(item.id) + tradePaths(item.source_listing || next)}>
+          {item.return_phase === "requested" ? "デモ運営で返送する" : "デモ運営で検品する"}
+        </LinkButton>}
       {!operator && item.status === 'completed' && (item.source_listing || next) &&
         <LinkButton href={checkoutPath(item.source_listing || next) + '?method=balance'}>購入手続きに戻る</LinkButton>}
       <div className="next-action">
@@ -136,8 +141,10 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
             : "次にすること"}
         </strong>
         <p>
-          {(operator ? operatorNext[item.status] : null) ||
-            memberNext[item.status]}
+          {item.return_phase === "requested" ? "返送を受け付けました。デモ運営が発送を記録します。"
+            : item.return_phase === "shipped" ? "返送中です。届いたらデモで返送の受取を記録できます。"
+            : item.return_phase === "completed" ? "返送の受取を記録しました。購入残高に変更はありません。"
+            : (operator ? operatorNext[item.status] : null) || memberNext[item.status]}
         </p>
       </div>
       {index >= 0 && (
@@ -153,12 +160,17 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
           ))}
         </ol>
       )}
-      {displayedAmount && (
-        <p>
-          最終提示額{" "}
-          <strong className="amount">{yen(item.final_amount)}</strong>
-        </p>
+      {(estimated || displayedAmount || item.status === "received") && (
+        <section className="trade-price-review stack" aria-label="査定額と検品結果">
+          <dl className="appraisal-facts">
+            <div><dt>写真査定の概算</dt><dd>{estimated ? <>{yen(estimated[0])} 〜 {yen(estimated[1])}<br />比較の基準額 {yen(item.amount)}</> : "価格を提示せず運営確認へ進んだ査定です。"}</dd></div>
+            <div><dt>検品後の最終額</dt><dd><strong>{displayedAmount ? yen(item.final_amount) : "提示待ち"}</strong></dd></div>
+            {displayedAmount && <div><dt>概算基準との差</dt><dd>{difference === null ? "概算額なし" : (difference > 0 ? "+" : difference < 0 ? "−" : "") + yen(Math.abs(difference))}</dd></div>}
+            {displayedAmount && <div><dt>検品メモ</dt><dd className="inspection-note">{item.inspection_note || "メモの記録がありません。"}</dd></div>}
+          </dl>
+        </section>
       )}
+      <CardEvidenceHistory evidence={item.evidence} item={item} token={token} trade />
       {operator ? (
         <div className="case-columns">
           <section
@@ -199,9 +211,11 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
                 className="inline-form"
                 onSubmit={(event) => {
                   event.preventDefault();
+                  const fields = new FormData(event.currentTarget);
                   transition(
                     "offer",
-                    Number(new FormData(event.currentTarget).get("amount")),
+                    Number(fields.get("amount")),
+                    fields.get("note"),
                   );
                 }}
               >
@@ -215,6 +229,9 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
                     required
                     defaultValue={item.amount || ""}
                   />
+                </Field>
+                <Field label="検品メモ" hint="利用者にも表示されます。金額の根拠や概算から変わった理由を書いてください。">
+                  <textarea name="note" rows={3} maxLength={500} required />
                 </Field>
                 <Button type="submit" disabled={action.pending}>
                   最終額を提示する
@@ -236,6 +253,11 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
                   onClick={() => transition("receive")}
                 >
                   受取を記録する
+                </Button>
+              )}
+              {demo && item.return_phase === "requested" && (
+                <Button disabled={action.pending} onClick={() => transition("ship_return")}>
+                  デモの返送発送を記録する
                 </Button>
               )}
               {(mayCancel || ["received", "offered"].includes(item.status)) && (
@@ -287,6 +309,11 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
                 申込みを取り消す
               </Button>
             )}
+            {demo && item.return_phase === "shipped" && (
+              <Button disabled={action.pending} onClick={() => transition("receive_return")}>
+                デモの返送受取を記録する
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -296,17 +323,18 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
 }
 
 function OperationQueue({ items, settings, demo }) {
-  const closed = ["completed", "returned", "cancelled"];
+  const closed = item => ["completed", "cancelled"].includes(item.status)
+    || item.status === "returned" && !["requested", "shipped"].includes(item.return_phase);
   const sorted = [...items].sort(
     (a, b) =>
-      Number(closed.includes(a.status)) - Number(closed.includes(b.status)),
+      Number(closed(a)) - Number(closed(b)),
   );
   return (
     <div className="trade-list">
       {sorted.map((item) => (
         <article className="panel operator-queue-row" key={item.id}>
           <div>
-            <span className="pill">{statusNames[item.status]}</span>
+            <span className="pill">{returnNames[item.return_phase] || statusNames[item.status]}</span>
             <h2>
               {item.result.identifier || settings.catalog[item.catalog_code]?.name || item.catalog_code}
             </h2>
@@ -347,13 +375,13 @@ export function TradeList({
     ? selectedId
       ? "下取り案件の詳細"
       : "運営の下取り確認"
-    : "手持ちカードの下取り";
+    : selectedId ? "下取り案件の詳細" : "手持ちカードの下取り";
   return (
     <section className={(operator ? "operations-layout" : "narrow") + " stack"}>
       <PageTitle
         title={title}
-        back={operator && demo ? "/trades" + tradePaths(next) : operator && selectedId ? "/operations" : undefined}
-        backLabel={demo ? "利用者の下取りへ戻る" : "運営の案件一覧へ"}
+        back={operator && demo ? "/trades" + tradePaths(next) : operator && selectedId ? "/operations" : selectedId ? "/trades" : undefined}
+        backLabel={!operator ? "下取り一覧へ戻る" : demo ? "利用者の下取りへ戻る" : "運営の案件一覧へ"}
       >
         {operator && demo ? "ここでの受取・検品・最終額はこのデモセッションにだけ記録されます。" : operator
           ? selectedId
@@ -366,6 +394,7 @@ export function TradeList({
           <div>
             <small>購入に使える下取り残高</small>
             <p>{yen(user.balance)}</p>
+            <a href="#/account/balance">残高履歴を見る</a>
           </div>
           <LinkButton href={"/trades/new" + tradePaths(next)} variant="lime">
             写真査定を始める
@@ -373,6 +402,7 @@ export function TradeList({
         </div>
       )}
       <div className="line">
+        {operator && !demo && <LinkButton variant="secondary" href="/operations/authenticity">模擬真贋確認の一覧</LinkButton>}
         {!operator && <LinkButton variant="secondary" href={'/trades/saved' + tradePaths(next)}>保存した査定</LinkButton>}
         {next && !operator && (
           <LinkButton variant="secondary" href={checkoutPath(next) + '?method=balance'}>
@@ -390,7 +420,7 @@ export function TradeList({
       <Note error>{reload.error}</Note>
       <Pending load={load}>
         {(items) => {
-          if (operator && selectedId) {
+          if (selectedId) {
             const item = items.find((entry) => entry.id === selectedId);
             return item ? (
               <TradeCard
@@ -425,4 +455,31 @@ export function TradeList({
       </Pending>
     </section>
   );
+}
+
+export function BalanceHistory({ token, settings }) {
+  const load = useLoad(() => api("/balance/history", { token }), [token]);
+  return <section className="narrow stack">
+    <PageTitle title="下取り残高の履歴" back="/account" backLabel="アカウントへ戻る" />
+    <Pending load={load}>{history => <>
+      <div className="panel">
+        <small>現在の残高</small>
+        <p className="amount">{yen(history.balance)}</p>
+      </div>
+      {history.entries.length ? <ul className="balance-events">
+        {history.entries.map(entry => <li key={entry.kind + ":" + entry.ref} className="panel">
+          <div className="line">
+            <strong>{entry.kind === "grant" ? "下取りで付与" : "購入に使用"}</strong>
+            <strong className="amount">{entry.amount > 0 ? "+" : "−"}{yen(Math.abs(entry.amount))}</strong>
+          </div>
+          <div className="line">
+            <a href={"#" + (entry.kind === "grant" ? "/trades/" + encodeURIComponent(entry.ref) : checkoutPath(entry.ref))}>
+              {settings?.catalog?.[entry.label]?.name || entry.label || "内訳を見る"}
+            </a>
+            <small>{entry.at ? tstamp(entry.at) : "付与日時の記録なし"}</small>
+          </div>
+        </li>)}
+      </ul> : <p className="empty">残高の付与・利用履歴はありません。</p>}
+    </>}</Pending>
+  </section>;
 }

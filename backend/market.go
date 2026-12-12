@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -61,21 +62,26 @@ type listing struct {
 	Art         string    `json:"art"`
 	Category    string    `json:"category"`
 	HasImage    bool      `json:"has_image"`
+	ImageCount  int       `json:"image_count"`
 	Created     time.Time `json:"created_at"`
 	Seller      string    `json:"seller"`
 	Sold        bool      `json:"sold"`
 }
 
-const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.category,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL
+const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.category,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL,
+ (CASE WHEN l.image IS NULL THEN 0 ELSE 1 END)+(SELECT count(*) FROM listing_extra_images p WHERE p.listing_id=l.id)
  FROM listings l JOIN accounts a ON a.id=l.seller_id LEFT JOIN orders o ON o.listing_id=l.id`
 
 func readListing(row scanner) (listing, error) {
 	var l listing
-	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.Category, &l.HasImage, &l.Created, &l.Seller, &l.Sold)
+	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.Category, &l.HasImage, &l.Created, &l.Seller, &l.Sold, &l.ImageCount)
 	return l, err
 }
 func (a *app) listings(w http.ResponseWriter, r *http.Request) error {
-	rows, err := a.db.QueryContext(r.Context(), listingSelect+" ORDER BY l.created_at DESC,l.id DESC LIMIT 100")
+	return a.writeListings(w, r, listingSelect+" ORDER BY l.created_at DESC,l.id DESC LIMIT 100")
+}
+func (a *app) writeListings(w http.ResponseWriter, r *http.Request, query string, args ...any) error {
+	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		return err
 	}
@@ -111,12 +117,44 @@ func (a *app) listingImage(w http.ResponseWriter, r *http.Request) error {
 	}
 	return sendPhoto(w, image)
 }
+func (a *app) extraListingImage(w http.ResponseWriter, r *http.Request) error {
+	position, err := strconv.Atoi(r.PathValue("position"))
+	if err != nil || position < 2 || position > maxListingImages {
+		return rejected(404, "写真が見つかりません。")
+	}
+	var image sql.NullString
+	err = a.db.QueryRowContext(r.Context(), "SELECT image FROM listing_extra_images WHERE listing_id=$1 AND position=$2", r.PathValue("id"), position).Scan(&image)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return sendPhoto(w, image)
+}
+
+const maxListingImages = 3
+const listingBodyLimit = 5 << 20
+
+func normalizedListingImages(legacy string, images []string) ([]string, error) {
+	if len(images) == 0 && legacy != "" {
+		images = []string{legacy}
+	}
+	if len(images) > maxListingImages {
+		return nil, rejected(400, "出品写真は3枚までです。")
+	}
+	for _, image := range images {
+		if _, err := decodePhoto(image); err != nil {
+			return nil, err
+		}
+	}
+	return images, nil
+}
+
 func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) error {
 	var data struct {
 		Title, Description, Condition, Image, Category string
 		Price                                          int
+		Images                                         []string
 	}
-	if err := input(w, r, &data); err != nil {
+	if err := inputWithLimit(w, r, &data, listingBodyLimit); err != nil {
 		return err
 	}
 	title, description := field(data.Title, 80), field(data.Description, 1500)
@@ -126,17 +164,73 @@ func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) e
 	if !slices.Contains([]string{"", "cards", "accessories", "other"}, data.Category) {
 		return rejected(400, "選択できるカテゴリを指定してください。")
 	}
-	if data.Image != "" {
-		if _, err := decodePhoto(data.Image); err != nil {
-			return err
-		}
+	images, err := normalizedListingImages(data.Image, data.Images)
+	if err != nil {
+		return err
 	}
 	id := newToken()
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO listings(id,seller_id,title,condition,description,price,image,category)
-   VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8)`, id, u.ID, title, data.Condition, description, data.Price, data.Image, data.Category); err != nil {
+	ctx := r.Context()
+	_, err = inTransaction(ctx, a.db, func(tx *sql.Tx) (string, error) {
+		var first string
+		if len(images) > 0 {
+			first = images[0]
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,image,category)
+	VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8)`, id, u.ID, title, data.Condition, description, data.Price, first, data.Category); err != nil {
+			return "", err
+		}
+		for position, image := range images {
+			if position == 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO listing_extra_images(listing_id,position,image) VALUES ($1,$2,$3)", id, position+1, image); err != nil {
+				return "", err
+			}
+		}
+		return id, nil
+	})
+	if err != nil {
 		return err
 	}
 	return jsonResponse(w, 201, map[string]string{"id": id})
+}
+
+func favoritesTable(u account) string {
+	if u.Demo {
+		return "demo_listing_favorites"
+	}
+	return "listing_favorites"
+}
+
+func (a *app) favorites(w http.ResponseWriter, r *http.Request, u account) error {
+	return a.writeListings(w, r, listingSelect+" JOIN "+favoritesTable(u)+" f ON f.listing_id=l.id WHERE f.account_id=$1 ORDER BY f.created_at DESC,f.listing_id", u.ID)
+}
+
+func (a *app) setFavorite(w http.ResponseWriter, r *http.Request, u account) error {
+	var data struct{ Saved *bool }
+	if err := input(w, r, &data); err != nil {
+		return err
+	}
+	if data.Saved == nil {
+		return rejected(400, "お気に入りの状態を指定してください。")
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	table := favoritesTable(u)
+	if *data.Saved {
+		var stored string
+		err := a.db.QueryRowContext(ctx, "INSERT INTO "+table+"(account_id,listing_id) SELECT $1,id FROM listings WHERE id=$2 "+
+			"ON CONFLICT (account_id,listing_id) DO UPDATE SET created_at="+table+".created_at RETURNING listing_id", u.ID, id).Scan(&stored)
+		if errors.Is(err, sql.ErrNoRows) {
+			return rejected(404, "出品が見つかりません。")
+		}
+		if err != nil {
+			return err
+		}
+	} else if _, err := a.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE account_id=$1 AND listing_id=$2", u.ID, id); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
 }
 
 type order struct {
@@ -229,6 +323,9 @@ func (a *app) buy(w http.ResponseWriter, r *http.Request, u account) error {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return order{}, err
 		}
+		if err := lookupAuthenticity(ctx, tx, u, id); err != nil {
+			return order{}, err
+		}
 		var balance int
 		if err = tx.QueryRowContext(ctx, "SELECT balance FROM accounts WHERE id=$1 FOR UPDATE", u.ID).Scan(&balance); err != nil {
 			return order{}, err
@@ -313,6 +410,9 @@ func (a *app) thread(r *http.Request, u account) (string, string, error) {
 	return id, buyer, nil
 }
 func (a *app) inbox(w http.ResponseWriter, r *http.Request, u account) error {
+	if u.Demo {
+		return a.demoInbox(w, r, u)
+	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT * FROM (
   SELECT DISTINCT ON (m.listing_id,m.buyer_id) m.listing_id,m.buyer_id,l.title,a.name,m.body,m.created_at
   FROM messages m JOIN listings l ON l.id=m.listing_id JOIN accounts a ON a.id=CASE WHEN m.buyer_id=$1 THEN l.seller_id ELSE m.buyer_id END

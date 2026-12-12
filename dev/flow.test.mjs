@@ -73,6 +73,11 @@ test('public demo completes an isolated appraisal, trade and checkout', async ()
     for (const path of ['/trades', '/inbox', '/orders', '/estimates']) {
       assert.deepEqual(await get(path, second.token), []);
     }
+    await post('/listings/sample-aurora/favorite', { saved: true }, first.token, 204);
+    assert.deepEqual((await get('/favorites', first.token)).map(item => item.id), ['sample-aurora']);
+    assert.deepEqual(await get('/favorites', second.token), []);
+    await post('/listings/sample-aurora/favorite', { saved: false }, first.token, 204);
+    assert.deepEqual(await get('/favorites', first.token), []);
     await post('/estimates', { code: 'aurora', sample: true, photo: image }, first.token, 403);
     await post('/listings', {}, first.token, 403);
     await post('/listings/sample-pouch/dm/' + first.user.id, {}, first.token, 403);
@@ -114,6 +119,111 @@ test('public demo completes an isolated appraisal, trade and checkout', async ()
   await get('/me', second.token, 401);
 });
 
+test('demo listing and messages stay in the issuing session', async () => {
+  const { demoLogin } = await get('/config');
+  const first = await post('/login', demoLogin);
+  const second = await post('/login', demoLogin);
+  const member = await register('demo-isolation-member');
+  try {
+    const title = 'デモ限定の子猫カード';
+    const requested = await post('/demo/listings', {
+      title, condition: '未使用に近い', description: 'このデモ内だけで使う商品', price: 1200,
+      category: 'cards', images: [image, image],
+    }, first.token, 201);
+    const path = '/demo/listings/' + requested.id;
+    const owned = await get(path, first.token);
+    assert.equal(owned.title, title);
+    assert.equal(owned.seller_id, first.user.id);
+    assert.equal(owned.image_count, 2);
+    assert.deepEqual(owned.demo_images, [image, image]);
+    assert.equal((await get('/demo/listings', first.token))[0].id, requested.id);
+    assert.deepEqual(await get('/demo/listings', second.token), []);
+    assert.ok((await get('/listings')).every(item => item.id !== requested.id));
+    await get('/listings/' + requested.id, '', 404);
+    await get(path, '', 401);
+    await get(path, second.token, 404);
+    await get(path, member.token, 403);
+    await get(path + '/dm', second.token, 404);
+    await get(path + '/dm', member.token, 403);
+    const thread = await get(path + '/dm', first.token);
+    assert.equal(thread.length, 1);
+    assert.equal(thread[0].name, 'サンプル購入者');
+    await post(path + '/dm', { message: 'きれいなカードです。' }, first.token, 204);
+    const replied = await get(path + '/dm', first.token);
+    assert.equal(replied.length, 3);
+    assert.equal(replied[1].sender_id, first.user.id);
+    assert.match(replied[2].body, /デモ用の自動返信/);
+    const sample = '/demo/listings/sample-aurora/dm';
+    await post(sample, { message: 'カードの角の状態を教えてください。' }, first.token, 204);
+    assert.equal((await get(sample, first.token)).length, 2);
+    assert.deepEqual(await get(sample, second.token), []);
+    assert.deepEqual(await get('/inbox', second.token), []);
+    assert.deepEqual(await get('/inbox', member.token), []);
+    assert.equal((await get('/inbox', first.token)).length, 2);
+  } finally {
+    await post('/logout', {}, first.token, 204);
+    await post('/logout', {}, second.token, 204);
+  }
+});
+
+test('optional mock authenticity is isolated and checkout waits for a passed review', async () => {
+  const { demoLogin } = await get('/config');
+  const first = await post('/login', demoLogin);
+  const second = await post('/login', demoLogin);
+  const optsOut = await post('/login', demoLogin);
+  const seller = await register('authenticity-seller');
+  const buyer = await register('authenticity-buyer');
+  const operator = await post('/login', {
+    email: process.env.DEMO_OPERATOR_EMAIL || 'operator@cardloop.test',
+    password: process.env.DEMO_OPERATOR_PASSWORD || 'cardloop-local-demo',
+  });
+  const sample = '/listings/sample-aurora';
+  const buy = { method: 'card', credit: 0, payment: 12000 };
+  try {
+    assert.deepEqual(await get(sample + '/authenticity', first.token), { eligible: true, simulated: true, review: null });
+    assert.equal((await get('/listings/sample-tidal/authenticity', first.token)).eligible, false);
+    await post('/listings/sample-tidal/authenticity', {}, first.token, 409);
+    const firstReview = await post(sample + '/authenticity', {}, first.token);
+    assert.equal(firstReview.status, 'pending');
+    assert.equal((await post(sample + '/authenticity', {}, first.token)).id, firstReview.id);
+    assert.equal((await get(sample + '/authenticity', second.token)).review, null);
+    await post('/demo/authenticity/' + firstReview.id, { status: 'passed' }, second.token, 404);
+    await post(sample + '/buy', buy, first.token, 409);
+    assert.deepEqual(await get('/orders', first.token), []);
+    assert.equal((await post(sample + '/buy', buy, optsOut.token)).listing_id, 'sample-aurora');
+    const secondReview = await post(sample + '/authenticity', {}, second.token);
+    await post('/demo/authenticity/' + secondReview.id, { status: 'failed' }, second.token);
+    await post(sample + '/buy', buy, second.token, 409);
+    await post('/demo/authenticity/' + secondReview.id, { status: 'passed' }, second.token, 404);
+    await post('/demo/authenticity/' + firstReview.id, { status: 'passed' }, first.token);
+    assert.equal((await get(sample + '/authenticity', first.token)).review.status, 'passed');
+    assert.equal((await post(sample + '/buy', buy, first.token)).listing_id, 'sample-aurora');
+
+    const item = await post('/listings', {
+      title: '模擬真贋確認専用のトレカ', description: '通常会員の模擬確認', condition: '未使用に近い', price: 12000, category: 'cards',
+    }, seller.token, 201);
+    const memberPath = '/listings/' + item.id;
+    const memberReview = await post(memberPath + '/authenticity', {}, buyer.token);
+    assert.equal(memberReview.status, 'pending');
+    await post(memberPath + '/buy', buy, buyer.token, 409);
+    await get('/operations/authenticity', buyer.token, 403);
+    await get('/operations/authenticity', first.token, 403);
+    await post('/demo/authenticity/' + memberReview.id, { status: 'passed' }, first.token, 404);
+    const queue = await get('/operations/authenticity', operator.token);
+    assert.ok(queue.some(item => item.id === memberReview.id));
+    assert.ok(queue.every(item => item.id !== firstReview.id && item.id !== secondReview.id));
+    await post('/operations/authenticity/' + memberReview.id, { status: 'passed' }, operator.token);
+    assert.equal((await post(memberPath + '/buy', buy, buyer.token)).listing_id, item.id);
+    const completed = await get(memberPath + '/authenticity', buyer.token);
+    assert.equal(completed.simulated, true);
+    assert.equal(completed.review.status, 'passed');
+  } finally {
+    await post('/logout', {}, first.token, 204);
+    await post('/logout', {}, second.token, 204);
+    await post('/logout', {}, optsOut.token, 204);
+  }
+});
+
 test('Cardloop API acceptance', async t => {
   const seller = await register('seller');
   const buyer = await register('buyer');
@@ -142,10 +252,44 @@ test('Cardloop API acceptance', async t => {
     const detail = await get('/listings/' + id);
     assert.equal(detail.price, 3000);
     assert.equal(detail.has_image, true);
+    assert.equal(detail.image_count, 1);
     assert.equal((await fetch(base + '/api/listings/' + id + '/image')).headers.get('content-type'), 'image/webp');
     assert.ok((await get('/listings')).some(item => item.id === id));
     await post('/logout', {}, seller.token, 204);
     await get('/me', seller.token, 401);
+  });
+
+  await t.test('three listing photos and favorites are attached to the right listing and account', async () => {
+    const payload = {
+      title: '複数写真 ' + suffix, price: 3000, condition: '目立った傷なし', description: '真鍮と四隅の写真を使った試験',
+    };
+    const secondary = 'data:image/webp;base64,' + (await readFile(new URL('../frontend/art/twist.webp', import.meta.url))).toString('base64');
+    const third = 'data:image/webp;base64,' + (await readFile(new URL('../frontend/art/leaf.webp', import.meta.url))).toString('base64');
+    await post('/listings', { ...payload, images: [image, 'invalid', third] }, sellerToken, 400);
+    await post('/listings', { ...payload, images: [image, secondary, third, image] }, sellerToken, 400);
+    const { id } = await post('/listings', { ...payload, images: [image, secondary, third] }, sellerToken, 201);
+    const path = '/listings/' + id;
+    const detail = await get(path);
+    assert.equal(detail.image_count, 3);
+    assert.ok((await get('/listings')).some(item => item.id === id && item.image_count === 3));
+    for (const [suffix, payload] of [['/image', image], ['/images/2', secondary], ['/images/3', third]]) {
+      const response = await fetch(base + '/api' + path + suffix);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/webp');
+      assert.equal(Buffer.from(await response.arrayBuffer()).toString('base64'), payload.split(',')[1]);
+    }
+    await get(path + '/images/4', '', 404);
+    await Promise.all([
+      post(path + '/favorite', { saved: true }, buyerToken, 204),
+      post(path + '/favorite', { saved: true }, buyerToken, 204),
+    ]);
+    const favoriteIds = async token => (await get('/favorites', token)).map(item => item.id);
+    assert.deepEqual(await favoriteIds(buyerToken), [id]);
+    assert.deepEqual(await favoriteIds(outsiderToken), []);
+    const session = await post('/login', { email: 'buyer-' + suffix + '@cardloop.test', password });
+    assert.deepEqual(await favoriteIds(session.token), [id]);
+    await post(path + '/favorite', { saved: false }, session.token, 204);
+    assert.deepEqual(await favoriteIds(buyerToken), []);
   });
 
   await t.test('buyer-to-seller DM and reply, isolated from another member', async () => {
