@@ -5,7 +5,7 @@ import tidalCorner from '../art/corner-tidal.webp';
 import atlasCorner from '../art/corner-atlas.webp';
 import groveCorner from '../art/corner-grove.webp';
 import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, tstamp, useAction, useLoad, yen } from './shared';
-import { AppraisalIntake, PurchaseSource } from './appraisal-intake';
+import { AppraisalIntake, PurchaseSource, RealCardLink } from './appraisal-intake';
 import { CardReferenceField, MarketQuoteDetails, validCardReference } from './market-price';
 import { compareCard, compareWarnings, emptyDraft, restoreDraft, resultState } from './appraisal-flow.mjs';
 import './appraisal.css';
@@ -243,7 +243,7 @@ function CardPicture({ card, extra = false }) {
   return photo && <img className="appraisal-evidence" src={photo} alt={extra && card.sample ? 'サンプルの追加写真' : extra ? 'このカードの追加写真' : 'このカードの表面写真'} />;
 }
 
-const routeTitle = { more_photo: '追加撮影が必要', estimate: '写真による概算', operator_review: '運営確認へ' };
+const routeTitle = { more_photo: '追加撮影が必要', estimate: '査定の目安', operator_review: '運営確認へ' };
 const modeTitle = { demo: 'サンプル写真', 'gemini-vertex': 'Geminiの写真所見', 'gemini-api': 'Geminiの写真所見', manual: '運営による確認' };
 
 const findingFields = [['features', '写真で確認できた特徴'], ['condition', '写真で確認できた状態'], ['nextPhoto', '次に撮る箇所']];
@@ -681,7 +681,10 @@ export function Appraisal({ user, token, next, settings }) {
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
     {((step === 'capture' && !user.demo) || step === 'capture-menu') && !hasOld && !batch &&
       <AppraisalIntake demo={user.demo} gemini={settings?.gemini} />}
-    {step === 'capture-menu' && <Button onClick={() => setStep('capture')}>撮影を開く</Button>}
+    {step === 'capture-menu' && <div className="actions">
+      <Button onClick={() => setStep('capture')}>サンプルの撮影を開く</Button>
+      <RealCardLink next={next} />
+    </div>}
     {sampleCapture && <SampleCamera key="sample-overview" title={hasOld ? '別の全体写真を撮る' : 'カードを撮る'}
       instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleTable} onCancel={cancelSample}
       onUse={() => chooseOriginal(sampleTable, true)} />}
@@ -707,18 +710,18 @@ export function Appraisal({ user, token, next, settings }) {
       <h3>{cardName(selectedCard, 'カード ' + (index + 1))}</h3>
       {selectedCard.kind !== 'card' && <Note>{selectedCard.kind === 'other' ? 'トレカ対象外の可能性があります。' : '写真だけでは種類を確認できません。'}</Note>}
       <p>{selectedCard.features} {selectedCard.condition}</p>
-      {!selectedCard.sample && !selectedCard.manual && selectedCard.kind === 'card' && <details className="replace-card-select">
-        <summary>成約履歴で相場を調べる</summary>
-        <div className="stack">
-          <CardReferenceField value={selectedCard.cardReference || ''} onChange={event => updateCandidate({ cardReference: event.target.value })} />
-          <label className="field"><span>カードの状態</span>
-            <select value={selectedCard.cardCondition || ''} onChange={event => updateCandidate({ cardCondition: event.target.value })}>
-              <option value="">選択してください</option>
-              {settings.conditions.map(condition => <option key={condition}>{condition}</option>)}
-            </select>
-          </label>
-        </div>
-      </details>}
+      {!selectedCard.sample && !selectedCard.manual && selectedCard.kind === 'card' && <div className="stack">
+        <CardReferenceField value={selectedCard.cardReference || ''} suggestedNumber={selectedCard.printedNumber}
+          onChange={value => updateCandidate({ cardReference: value })} />
+        <label className="field"><span>カードの状態</span>
+          <select value={selectedCard.cardCondition || ''} onChange={event => updateCandidate({ cardCondition: event.target.value })}>
+            <option value="">選択してください</option>
+            {settings.conditions.map(condition => <option key={condition}>{condition}</option>)}
+          </select>
+        </label>
+        <p className="muted">情報が揃わない場合は、金額を保留して運営に確認を依頼できます。</p>
+        {selectedCard.cardReference && <div><Button variant="ghost" onClick={() => updateCandidate({ cardReference: '', cardCondition: '' })}>カード情報を消す</Button></div>}
+      </div>}
       <Note error>{reviewError}</Note>
       <div className="actions">
         <Button variant="secondary" onClick={() => index > 0 ? selectCandidate(index - 1) : setStep('confirm')}>前へ戻る</Button>
@@ -762,7 +765,7 @@ export function Appraisal({ user, token, next, settings }) {
           </li>)}
         </ol>
       </details>)}
-      <p className="muted">写真で確認できる特徴を記録します。概算はサンプル価格表にあるカードで表示します。</p>
+      <p className="muted">写真の所見と価格の根拠をカードごとに表示します。</p>
       {resultGroups.map(([groupId, label]) => groups[groupId].length > 0 && <section key={groupId} className="stack appraisal-result-group" aria-label={label}>
         <h2>{label}</h2>
         {groups[groupId].map(({ card, position, label: status }) => <article key={card.id} className="panel stack appraisal-result" id={'appraisal-card-' + card.id} tabIndex={-1}>

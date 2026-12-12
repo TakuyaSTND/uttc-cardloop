@@ -153,7 +153,7 @@ function App() {
     const authNext = candidate.startsWith('/') && !candidate.startsWith('//') ? candidate : '/';
     const nextId = /^[a-zA-Z0-9-]{1,80}$/.test(candidate) ? candidate : '';
     const common = { token, user, refreshUser };
-    if (page === 'login' || page === 'register') return <Authentication key={page} mode={page} next={authNext} signIn={signIn} {...authOptions} />;
+    if (page === 'login' || page === 'register') return <Authentication key={route} mode={page} next={authNext} signIn={signIn} realCard={params.get('real') === '1'} {...authOptions} />;
     if (page === 'listings' && id && action === 'checkout') return <Checkout key={route} id={id} preferredMethod={params.get('method')} {...common} />;
     if (page === 'listings' && id && action === 'dm' && buyer) return <Conversation key={route} id={id} buyer={buyer} {...common} />;
     if (page === 'listings' && id) return <Listing key={route} id={id} {...common} />;

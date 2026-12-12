@@ -63,3 +63,22 @@ func TestAgentPlatformFailureFallsBackToManualPhotoReview(t *testing.T) {
 		t.Fatalf("expected the submitted photo to go directly to manual review, got %+v", output)
 	}
 }
+
+func TestCardDetectionReturnsPrintedNumberOnlyForCardCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"candidates": []any{
+			map[string]any{"content": map[string]any{"parts": []any{
+				map[string]any{"text": `{"cards":[
+					{"kind":"card","identifier":"ピカチュウ","printedNumber":"SV2a-025/165","top":0,"left":0,"bottom":500,"right":500},
+					{"kind":"uncertain","printedNumber":"025/165","top":0,"left":500,"bottom":500,"right":1000}
+				]}`},
+			}}},
+		}})
+	}))
+	defer server.Close()
+	client := &geminiClient{client: server.Client(), endpoint: server.URL, mode: "gemini-vertex"}
+	cards, mode := detectPhoto(context.Background(), client, photo{"image/webp", "AAAA"})
+	if mode != "gemini-vertex" || len(cards) != 2 || cards[0].PrintedNumber != "SV2a-025/165" || cards[1].PrintedNumber != "" {
+		t.Fatalf("unexpected detection: mode %q, cards %+v", mode, cards)
+	}
+}

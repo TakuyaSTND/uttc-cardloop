@@ -215,7 +215,7 @@ export function Market({ user, token }) {
   </>;
 }
 
-export function Authentication({ mode, next, signIn, demoLogin, loading }) {
+export function Authentication({ mode, next, signIn, demoLogin, loading, realCard = false }) {
   const register = mode === 'register';
   const action = useAction();
   function submit(event) {
@@ -227,11 +227,12 @@ export function Authentication({ mode, next, signIn, demoLogin, loading }) {
       jump(session.user.demo && next === '/' ? '/trades/new' : next);
     });
   }
-  const redirect = '?next=' + encodeURIComponent(next);
-  const prefill = register ? undefined : demoLogin;
+  const redirect = '?next=' + encodeURIComponent(next) + (realCard ? '&real=1' : '');
+  const prefill = register || realCard ? undefined : demoLogin;
   return <section className="narrow">
     <PageTitle title={register ? 'アカウントを登録' : 'ログイン'} />
-    {!register && loading ? <p role="status">ログイン画面を準備中…</p> : <form className="panel stack" onSubmit={submit}>
+    {!register && !realCard && loading ? <p role="status">ログイン画面を準備中…</p> : <form className="panel stack" onSubmit={submit}>
+      {realCard && <p className="note">実物のカードを撮影・査定するには、通常アカウントを使ってください。</p>}
       {prefill && <p className="note">デモ用の情報でサンプル査定を試せます。ご自身のアカウントで使う場合は入力欄を書き換えてください。</p>}
       {register && <Field label="表示名"><input name="name" autoComplete="nickname" maxLength={40} required /></Field>}
       <Field label="メールアドレス"><input name="email" type="email" autoComplete="email" defaultValue={prefill?.email} required /></Field>
@@ -241,6 +242,7 @@ export function Authentication({ mode, next, signIn, demoLogin, loading }) {
       <Note error>{action.error}</Note>
       <Button type="submit" disabled={action.pending}>{register ? '登録する' : 'ログイン'}</Button>
       <LinkButton variant="ghost" href={(register ? '/login' : '/register') + redirect}>{register ? 'ログインへ' : '新規登録へ'}</LinkButton>
+      {prefill && next.startsWith('/trades/new') && <LinkButton variant="secondary" href={'/login' + redirect + '&real=1'}>実物のカードを査定する</LinkButton>}
     </form>}
   </section>;
 }
@@ -251,6 +253,7 @@ const listingImageLimit = 3;
 export function Sell({ user, token, settings }) {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('');
+  const [cardReference, setCardReference] = useState('');
   const [images, setImages] = useState([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const camera = useRef(null);
@@ -318,7 +321,7 @@ export function Sell({ user, token, settings }) {
           <option value="">指定なし</option>
           {Object.entries(categories).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></Field>
-        {category === 'cards' && !user?.demo && <CardReferenceField />}
+        {category === 'cards' && !user?.demo && <CardReferenceField value={cardReference} onChange={setCardReference} />}
         <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
         {settings.gemini && !user?.demo && <details className="draft-tool">
           <summary>Geminiで商品説明を作る</summary>

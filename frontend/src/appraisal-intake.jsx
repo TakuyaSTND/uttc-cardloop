@@ -1,5 +1,10 @@
-import { api, checkoutPath, LinkButton, listingPath, purchaseAmounts, useLoad, yen } from './shared';
+import { api, checkoutPath, LinkButton, listingPath, purchaseAmounts, tradePaths, useLoad, yen } from './shared';
 import './appraisal-intake.css';
+
+export function RealCardLink({ next }) {
+  const appraisal = '/trades/new' + (next ? tradePaths(next) : '');
+  return <LinkButton variant="secondary" href={'/login?real=1&next=' + encodeURIComponent(appraisal)}>実物のカードを査定する</LinkButton>;
+}
 
 export function AppraisalIntake({ demo, gemini }) {
   return <section className="appraisal-intake" aria-label="撮影前の案内">
@@ -13,7 +18,7 @@ export function AppraisalIntake({ demo, gemini }) {
       <dl>
         <div>
           <dt>対象品</dt>
-          <dd>お持ちのトレーディングカードが対象です。表面と四隅が写るように撮ってください。</dd>
+          <dd>お持ちのトレーディングカードが対象です。カード番号が読めて、表面と四隅が写るように撮ってください。</dd>
         </div>
         {demo ? <div>
           <dt>デモで使う写真</dt>

@@ -1,9 +1,29 @@
-import { Field, yen } from './shared';
+import { Button, Field, yen } from './shared';
 
-export function CardReferenceField({ value, onChange }) {
-  return <Field label="カード識別コード（任意）" hint="シリーズ:カード番号:版 を入力。例 ポケモン:SV2a-025/165:通常">
-    <input name="cardReference" maxLength={96} value={value} onChange={onChange} />
-  </Field>;
+const referenceFields = [
+  { label: 'シリーズ', example: 'ポケモン' },
+  { label: 'カード番号', example: 'SV2a-025/165' },
+  { label: '版', example: '通常、ミラー、プロモなど' },
+];
+
+export function CardReferenceField({ value, onChange, suggestedNumber }) {
+  const parts = (value || '').split(':');
+  function changePart(index, next) {
+    const nextParts = referenceFields.map((_, position) => position === index ? next.replace(/[:：]/g, '') : parts[position] || '');
+    onChange(nextParts.some(part => part.trim()) ? nextParts.join(':') : '');
+  }
+  return <fieldset className="stack">
+    <legend>相場を調べるカード情報（任意）</legend>
+    <p className="muted">同じシリーズ・カード番号・版の成約を探します。セット記号があればカード番号に含めてください。</p>
+    {suggestedNumber && <div className="stack">
+      <p>写真で読めた番号の候補 <strong>{suggestedNumber}</strong></p>
+      <div><Button variant="secondary" onClick={() => changePart(1, suggestedNumber)}>この番号を入力する</Button></div>
+    </div>}
+    {referenceFields.map(({ label, example }, position) => <Field key={label} label={label}>
+      <input value={parts[position] || ''} onChange={event => changePart(position, event.target.value)} placeholder={example} maxLength={96} />
+    </Field>)}
+    <input type="hidden" name="cardReference" value={value || ''} />
+  </fieldset>;
 }
 
 export function validCardReference(value) {

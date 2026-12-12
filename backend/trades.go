@@ -72,6 +72,8 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	case data.Sample && card.Low != nil:
 		result.Route = "estimate"
 		priceRange = []int{*card.Low, *card.High}
+	case result.Market != nil && result.Market.CreditLimit > 0:
+		result.Route = "estimate"
 	default:
 		result.Route = "operator_review"
 	}
@@ -137,7 +139,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 			return err
 		}
 		priceRange = nil
-		if saved := catalog[code]; result.Route == "estimate" && saved.Low != nil {
+		if saved := catalog[code]; result.Mode == "demo" && result.Route == "estimate" && saved.Low != nil {
 			priceRange = []int{*saved.Low, *saved.High}
 		}
 		revision = savedRevision
