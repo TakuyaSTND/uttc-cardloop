@@ -1674,7 +1674,18 @@ small {
   overflow: hidden;
   background: #f4eef5;
 }
-.appraisal-card-art.closeup .collectible {
+.sample-card-crop {
+  display: block;
+  width: 100%;
+  max-height: 42vh;
+  object-fit: contain;
+}
+.sample-camera-image .sample-card-crop {
+  height: 100%;
+  max-height: none;
+}
+.appraisal-card-art.closeup .collectible,
+.appraisal-card-art.closeup .sample-card-crop {
   transform: scale(1.25);
   transform-origin: 76% 22%;
 }

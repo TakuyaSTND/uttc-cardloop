@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import sampleSheet from '../art/cards.webp';
+import sampleTable from '../art/cards-on-desk.webp';
 import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, useAction, useLoad, yen } from './shared';
+
+// Coordinates on the demo tabletop photo, in the same 0–1000 units as the detection API.
+const sampleTableBounds = {
+  aurora: { top: 32, left: 149, bottom: 475, right: 487 },
+  tidal: { top: 21, left: 510, bottom: 466, right: 857 },
+  atlas: { top: 488, left: 149, bottom: 937, right: 491 },
+  other: { top: 481, left: 518, bottom: 926, right: 857 },
+};
 
 const emptyDraft = () => ({ original: '', sample: false, cards: [] });
 let database;
@@ -157,7 +165,9 @@ function CandidatePhoto({ original, cards, selected }) {
 
 function CardPicture({ card, extra = false }) {
   if (card.sample) return <div className={'appraisal-card-art' + (extra ? ' closeup' : '')}>
-    <Art art={card.code === 'other' ? 'grove' : card.code} title={extra ? 'サンプルの追加写真' : 'サンプルの表面写真'} />
+    {card.front
+      ? <img className="sample-card-crop" src={card.front} alt={extra ? 'サンプルの追加写真' : 'サンプルの表面写真'} />
+      : <Art art={card.code === 'other' ? 'grove' : card.code} title={extra ? 'サンプルの追加写真' : 'サンプルの表面写真'} />}
   </div>;
   const photo = extra ? card.extra : card.front;
   return photo && <img className="appraisal-evidence" src={photo} alt={extra ? 'このカードの追加写真' : 'このカードの表面写真'} />;
@@ -242,10 +252,14 @@ export function Appraisal({ user, token, next }) {
       const original = draft.current.original;
       const sample = draft.current.sample;
       const found = await api('/cards/detect', { token, method: 'POST', data: { sample, photo: sample ? '' : original } });
-      const cards = await Promise.all(found.cards.map(async (card, i) => ({
-        ...card, id: crypto.randomUUID(), revision: crypto.randomUUID(), sample, closeup: sample && i > 0,
-        front: sample ? '' : await cropPhoto(original, card), extra: '', manual: found.mode === 'manual',
-      })));
+      const tabletop = sample && original === sampleTable;
+      const cards = await Promise.all(found.cards.map(async (candidate, i) => {
+        const card = tabletop ? { ...candidate, ...sampleTableBounds[candidate.code] } : candidate;
+        return {
+          ...card, id: crypto.randomUUID(), revision: crypto.randomUUID(), sample, closeup: sample && i > 0,
+          front: !sample || tabletop ? await cropPhoto(original, card) : '', extra: '', manual: found.mode === 'manual',
+        };
+      }));
       update({ cards, reviewed: false });
       setIndex(0);
       setStep('review');
@@ -274,7 +288,7 @@ export function Appraisal({ user, token, next }) {
     if (!card) return;
     const change = target.kind === 'extra'
       ? { extra: card.sample ? '' : photo, closeup: card.sample || card.closeup }
-      : { front: card.sample ? '' : photo, extra: '', closeup: false, manual: false };
+      : { front: card.sample ? card.front : photo, extra: '', closeup: false, manual: false };
     const revised = { ...card, ...change, revision: crypto.randomUUID(), error: '', estimate: null };
     patchCard(card.id, revised);
     setStep('results');
@@ -312,8 +326,8 @@ export function Appraisal({ user, token, next }) {
     <Note error>{storageError}</Note>
     {step === 'loading' && <p role="status">撮影と査定の状態を読み込んでいます…</p>}
     {sampleCapture && <SampleCamera key="sample-overview" title="カードを撮る"
-      instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleSheet} onCancel={cancelSample}
-      onUse={() => chooseOriginal(sampleSheet, true)} />}
+      instruction="カードが重ならず、四隅が枠に入るように撮ります。" photo={sampleTable} onCancel={cancelSample}
+      onUse={() => chooseOriginal(sampleTable, true)} />}
     {step === 'capture' && !user.demo && <>
       <p>複数のカードを撮るときは、重ならないように並べてください。</p>
       <Capture onPhoto={file => action.run(async () => chooseOriginal(await photoData(file), false))}
