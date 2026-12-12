@@ -192,14 +192,8 @@ function App() {
     <a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById('content').focus(); }}>本文へ移動</a>
     <header className="site-header"><div className="head-inner">
       <a className="logo" href="#/" aria-label="Cardloop マーケット"><span className="logo-mark" aria-hidden="true" />Cardloop</a>
-      <nav className="desktop-navigation" aria-label="メインメニュー">
-        <a href="#/" aria-current={navigation === 'market' ? 'page' : undefined}>マーケット</a>
-        <a href="#/trades" aria-current={navigation === 'trades' ? 'page' : undefined}>下取り</a>
-        <a href="#/inbox" aria-current={navigation === 'inbox' ? 'page' : undefined}>メッセージ</a>
-      </nav>
       <div className="account-menu">
-        {user ? <a className="wallet" href="#/account" aria-label={'アカウント、購入残高 ' + yen(user.balance)}>{yen(user.balance)}</a>
-          : <LinkButton href="/login" variant="ghost">ログイン</LinkButton>}
+        {user && <a className="wallet" href="#/account" aria-label={'アカウント、購入残高 ' + yen(user.balance)}>{yen(user.balance)}</a>}
         {user?.role === 'operator'
           ? <LinkButton href="/operations" variant="secondary">運営画面</LinkButton>
           : <LinkButton href="/sell">{user?.demo ? 'デモ出品' : '出品する'}</LinkButton>}
