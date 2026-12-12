@@ -120,7 +120,9 @@ func seed(ctx context.Context, db *sql.DB) error {
 	}
 	for _, r := range rows {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,art,category)
-    VALUES ($1,'sample-seller',$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, r.id, r.title, r.condition, r.description, r.price, r.art, r.category); err != nil {
+    VALUES ($1,'sample-seller',$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (id) DO UPDATE SET category=EXCLUDED.category
+    WHERE listings.seller_id=EXCLUDED.seller_id AND listings.category=''`, r.id, r.title, r.condition, r.description, r.price, r.art, r.category); err != nil {
 			return err
 		}
 	}
