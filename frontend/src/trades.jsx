@@ -17,6 +17,7 @@ import {
   tstamp,
 } from "./shared";
 import { CardEvidenceHistory } from "./assessment";
+import { MarketQuoteDetails } from "./market-price";
 
 const statusNames = {
   review: "発送前の運営確認待ち",
@@ -114,8 +115,10 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
   }
   const mayCancel = ["review", "requested"].includes(item.status);
   const displayedAmount = item.final_amount != null;
-  const estimated = item.result.route === "estimate" && entry?.low != null ? [entry.low, entry.high] : null;
-  const difference = estimated && displayedAmount ? item.final_amount - item.amount : null;
+  const market = item.result.market;
+  const marketLimit = market?.median ? market.creditLimit : undefined;
+  const estimated = !market && item.result.route === "estimate" && entry?.low != null ? [entry.low, entry.high] : null;
+  const difference = (marketLimit !== undefined || estimated) && displayedAmount ? item.final_amount - item.amount : null;
   const returnName = returnNames[item.return_phase];
   return (
     <article className="panel stack">
@@ -163,12 +166,13 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
           ))}
         </ol>
       )}
-      {(estimated || displayedAmount || item.status === "received") && (
+      {market && <MarketQuoteDetails quote={market} />}
+      {(estimated || marketLimit !== undefined || displayedAmount || item.status === "received") && (
         <section className="trade-price-review stack" aria-label="査定額と検品結果">
           <dl className="appraisal-facts">
-            <div><dt>写真査定の概算</dt><dd>{estimated ? <>{yen(estimated[0])} 〜 {yen(estimated[1])}<br />比較の基準額 {yen(item.amount)}</> : "価格を提示せず運営確認へ進んだ査定です。"}</dd></div>
+            {marketLimit === undefined && <div><dt>写真査定の概算</dt><dd>{estimated ? <>{yen(estimated[0])} 〜 {yen(estimated[1])}<br />比較の基準額 {yen(item.amount)}</> : "価格を提示せず運営確認へ進んだ査定です。"}</dd></div>}
             <div><dt>検品後の最終額</dt><dd><strong>{displayedAmount ? yen(item.final_amount) : "提示待ち"}</strong></dd></div>
-            {displayedAmount && <div><dt>概算基準との差</dt><dd>{difference === null ? "概算額なし" : (difference > 0 ? "+" : difference < 0 ? "−" : "") + yen(Math.abs(difference))}</dd></div>}
+            {displayedAmount && <div><dt>{marketLimit === undefined ? "概算基準との差" : "与信枠の目安との差"}</dt><dd>{difference === null ? "概算額なし" : (difference > 0 ? "+" : difference < 0 ? "−" : "") + yen(Math.abs(difference))}</dd></div>}
             {displayedAmount && <div><dt>検品メモ</dt><dd className="inspection-note">{item.inspection_note || "メモの記録がありません。"}</dd></div>}
           </dl>
         </section>
@@ -227,10 +231,10 @@ function TradeCard({ item, settings, token, refresh, operator, demo, next }) {
                     name="amount"
                     type="number"
                     min="0"
-                    max="1000000"
+                    max={marketLimit ?? 1000000}
                     step="1"
                     required
-                    defaultValue={item.amount || ""}
+                    defaultValue={marketLimit ?? (item.amount || "")}
                   />
                 </Field>
                 <Field label="検品メモ" hint="利用者にも表示されます。金額の根拠や概算から変わった理由を書いてください。">

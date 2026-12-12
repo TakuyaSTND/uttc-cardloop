@@ -53,28 +53,29 @@ func sendPhoto(w http.ResponseWriter, image sql.NullString) error {
 
 type scanner interface{ Scan(...any) error }
 type listing struct {
-	ID          string    `json:"id"`
-	SellerID    string    `json:"seller_id"`
-	Title       string    `json:"title"`
-	Condition   string    `json:"condition"`
-	Description string    `json:"description"`
-	Price       int       `json:"price"`
-	Art         string    `json:"art"`
-	Category    string    `json:"category"`
-	HasImage    bool      `json:"has_image"`
-	ImageCount  int       `json:"image_count"`
-	Created     time.Time `json:"created_at"`
-	Seller      string    `json:"seller"`
-	Sold        bool      `json:"sold"`
+	ID            string    `json:"id"`
+	SellerID      string    `json:"seller_id"`
+	Title         string    `json:"title"`
+	Condition     string    `json:"condition"`
+	Description   string    `json:"description"`
+	Price         int       `json:"price"`
+	Art           string    `json:"art"`
+	Category      string    `json:"category"`
+	CardReference string    `json:"card_reference,omitempty"`
+	HasImage      bool      `json:"has_image"`
+	ImageCount    int       `json:"image_count"`
+	Created       time.Time `json:"created_at"`
+	Seller        string    `json:"seller"`
+	Sold          bool      `json:"sold"`
 }
 
 const listingSelect = `SELECT l.id,l.seller_id,l.title,l.condition,l.description,l.price,l.art,l.category,l.image IS NOT NULL,l.created_at,a.name,o.listing_id IS NOT NULL,
- (CASE WHEN l.image IS NULL THEN 0 ELSE 1 END)+(SELECT count(*) FROM listing_extra_images p WHERE p.listing_id=l.id)
+ (CASE WHEN l.image IS NULL THEN 0 ELSE 1 END)+(SELECT count(*) FROM listing_extra_images p WHERE p.listing_id=l.id),l.card_reference
  FROM listings l JOIN accounts a ON a.id=l.seller_id LEFT JOIN orders o ON o.listing_id=l.id`
 
 func readListing(row scanner) (listing, error) {
 	var l listing
-	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.Category, &l.HasImage, &l.Created, &l.Seller, &l.Sold, &l.ImageCount)
+	err := row.Scan(&l.ID, &l.SellerID, &l.Title, &l.Condition, &l.Description, &l.Price, &l.Art, &l.Category, &l.HasImage, &l.Created, &l.Seller, &l.Sold, &l.ImageCount, &l.CardReference)
 	return l, err
 }
 func (a *app) listings(w http.ResponseWriter, r *http.Request) error {
@@ -150,9 +151,9 @@ func normalizedListingImages(legacy string, images []string) ([]string, error) {
 
 func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) error {
 	var data struct {
-		Title, Description, Condition, Image, Category string
-		Price                                          int
-		Images                                         []string
+		Title, Description, Condition, Image, Category, CardReference string
+		Price                                                         int
+		Images                                                        []string
 	}
 	if err := inputWithLimit(w, r, &data, listingBodyLimit); err != nil {
 		return err
@@ -163,6 +164,14 @@ func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) e
 	}
 	if !slices.Contains([]string{"", "cards", "accessories", "other"}, data.Category) {
 		return rejected(400, "選択できるカテゴリを指定してください。")
+	}
+	reference := ""
+	if data.Category == "cards" {
+		var err error
+		reference, err = normalizedCardReference(data.CardReference)
+		if err != nil {
+			return err
+		}
 	}
 	images, err := normalizedListingImages(data.Image, data.Images)
 	if err != nil {
@@ -175,8 +184,8 @@ func (a *app) createListing(w http.ResponseWriter, r *http.Request, u account) e
 		if len(images) > 0 {
 			first = images[0]
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,image,category)
-	VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8)`, id, u.ID, title, data.Condition, description, data.Price, first, data.Category); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO listings(id,seller_id,title,condition,description,price,image,category,card_reference)
+	VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9)`, id, u.ID, title, data.Condition, description, data.Price, first, data.Category, reference); err != nil {
 			return "", err
 		}
 		for position, image := range images {

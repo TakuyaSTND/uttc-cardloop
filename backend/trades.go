@@ -14,6 +14,7 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	var data struct {
 		Code, Photo, ExtraPhoto, SourceListing, SaveKey, ReplaceID, Identifier string
 		ExpectedRevision, PhotoSlot, PhotoPart                                 string
+		CardReference, CardCondition                                           string
 		Sample, SampleCloseup, Manual, RetainPending                           bool
 	}
 	if err := input(w, r, &data); err != nil {
@@ -28,6 +29,17 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 	}
 	if !data.Sample && data.Photo == "" {
 		return rejected(400, "カード写真を撮影するか、サンプル写真を選んでください。")
+	}
+	reference := ""
+	if !data.Sample {
+		var err error
+		reference, err = normalizedCardReference(data.CardReference)
+		if err != nil {
+			return err
+		}
+		if reference != "" && !slices.Contains(conditions, data.CardCondition) {
+			return rejected(400, "相場を確認するカードの状態を選んでください。")
+		}
 	}
 	images := []photo{}
 	for _, value := range []string{data.Photo, data.ExtraPhoto} {
@@ -45,6 +57,14 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 		result = observe(r.Context(), a.ai, images, data.Sample, data.SampleCloseup)
 	}
 	result.Identifier = field(data.Identifier, 80)
+	now := time.Now().UTC()
+	if result.NextPhoto == "" && (data.Sample || (result.Readable != nil && *result.Readable)) {
+		var err error
+		result.Market, err = a.cardMarketQuote(r.Context(), u, data.Sample, data.Code, reference, data.CardCondition, now)
+		if err != nil {
+			return err
+		}
+	}
 	var priceRange []int
 	switch {
 	case result.NextPhoto != "":
@@ -68,14 +88,16 @@ func (a *app) estimate(w http.ResponseWriter, r *http.Request, u account) error 
 			id = tokenHash(u.ID + ":" + data.SaveKey)
 		}
 		amount := 0
-		if len(priceRange) > 0 {
+		if result.Market != nil && result.Market.Median > 0 {
+			amount = result.Market.CreditLimit
+		} else if len(priceRange) > 0 {
 			amount = (priceRange[0] + priceRange[1] + 1) / 2
 		}
 		serialized, err := json.Marshal(result)
 		if err != nil {
 			return err
 		}
-		history, err := json.Marshal(makeEvidence(revision, data.Code, data.PhotoSlot, data.PhotoPart, data.Photo, data.ExtraPhoto, data.Sample, result, priceRange, time.Now().UTC()))
+		history, err := json.Marshal(makeEvidence(revision, data.Code, data.PhotoSlot, data.PhotoPart, data.Photo, data.ExtraPhoto, data.Sample, result, priceRange, now))
 		if err != nil {
 			return err
 		}
@@ -401,6 +423,9 @@ func advanceTrade(current trade, data tradeAction, owner, operator bool) (trade,
 	if data.Action == "offer" {
 		if data.Amount == nil || (*data.Amount != 0 && !validPrice(*data.Amount)) {
 			return current, false, rejected(400, "最終金額を0円以上の整数で入力してください。")
+		}
+		if q := current.Result.Market; q != nil && q.Median > 0 && *data.Amount > q.CreditLimit {
+			return current, false, rejected(400, "最終金額は査定で算出した与信枠の上限以内で入力してください。")
 		}
 		current.FinalAmount = data.Amount
 		current.InspectionNote = field(data.Note, 500)

@@ -6,6 +6,7 @@ import atlasCorner from '../art/corner-atlas.webp';
 import groveCorner from '../art/corner-grove.webp';
 import { api, Art, Button, checkoutPath, jump, LinkButton, Note, PageTitle, Pending, photoData, tradePaths, tstamp, useAction, useLoad, yen } from './shared';
 import { AppraisalIntake, PurchaseSource } from './appraisal-intake';
+import { CardReferenceField, MarketQuoteDetails, validCardReference } from './market-price';
 import { compareCard, compareWarnings, emptyDraft, restoreDraft, resultState } from './appraisal-flow.mjs';
 import './appraisal.css';
 import './appraisal-flow.css';
@@ -257,9 +258,10 @@ function ChangesFromPrevious({ result, range, previousEvidence }) {
     changes.push({ label: '次の進み方', before: routeTitle[previous.route], after: routeTitle[result.route] });
   }
   const valueText = values => values?.length === 2 ? yen(values[0]) + ' 〜 ' + yen(values[1]) : '提示なし';
-  const previousAmount = valueText(previousEvidence.range);
-  const currentAmount = valueText(range);
-  if (previousAmount !== currentAmount) changes.push({ label: '概算（サンプル）', before: previousAmount, after: currentAmount });
+  const market = previous.market || result.market;
+  const previousAmount = previous.market?.median ? yen(previous.market.creditLimit) : valueText(market ? null : previousEvidence.range);
+  const currentAmount = result.market?.median ? yen(result.market.creditLimit) : valueText(market ? null : range);
+  if (previousAmount !== currentAmount) changes.push({ label: market ? '与信枠の目安' : '概算（サンプル）', before: previousAmount, after: currentAmount });
   return <section className="appraisal-changes" aria-label="前回の査定との違い">
     <h4>前回から変わった所見</h4>
     {changes.length ? <ul>{changes.map(change => <li key={change.label}>
@@ -278,16 +280,15 @@ function ResultText({ result, range, identifier, previousEvidence }) {
       <div><dt>識別候補</dt><dd>{result.identifier || identifier || '写真から特定できませんでした'}</dd></div>
       {result.features && <div><dt>写真で確認できた特徴</dt><dd>{result.features}</dd></div>}
       {result.condition && <div><dt>写真で確認できた状態</dt><dd>{result.condition}</dd></div>}
-      <div><dt>相場の根拠</dt><dd>{range
-        ? '架空カードのサンプル価格表を参照しています。実際の成約例は使っていません。'
-        : '価格を確認できる成約例の参照はありません。'}</dd></div>
-      <div><dt>概算額</dt><dd>{range
-        ? <strong>{yen(range[0])} 〜 {yen(range[1])}（サンプル）</strong>
-        : '金額は保留しています。'}</dd></div>
+      {!result.market && <>
+        <div><dt>相場の根拠</dt><dd>{range ? '架空カードのサンプル価格表を参照しています。' : '価格を確認できる成約例の参照はありません。'}</dd></div>
+        <div><dt>概算額</dt><dd>{range ? <strong>{yen(range[0])} 〜 {yen(range[1])}（サンプル）</strong> : '金額は保留しています。'}</dd></div>
+      </>}
       {result.nextPhoto && <div><dt>保留理由と次にすること</dt><dd className="capture-guide">写真の情報が不足しています。{result.nextPhoto}</dd></div>}
-      {result.route === 'operator_review' && <div><dt>保留理由と次にすること</dt><dd>写真だけでは価格を確定できません。保存した写真を使って下取りを申し込むと、運営が確認します。</dd></div>}
-      {range && <div><dt>次にすること</dt><dd>このカードで下取りを申し込めます。購入残高は検品後の最終額に同意すると確定します。</dd></div>}
+      {result.route === 'operator_review' && <div><dt>次にすること</dt><dd>下取りを申し込むと、運営がカードと写真を確認します。</dd></div>}
     </dl>
+    {result.market && <MarketQuoteDetails quote={result.market} />}
+    {(result.market?.median || range) && <p className="muted">検品後の最終額に同意すると、購入に使える残高が確定します。</p>}
     <ChangesFromPrevious result={result} range={range} previousEvidence={previousEvidence} />
   </div>;
 }
@@ -424,6 +425,7 @@ export function Appraisal({ user, token, next, settings }) {
         code: card.code, sample: card.sample, sampleCloseup: card.closeup,
         photo: card.sample ? '' : card.front, extraPhoto: card.sample ? '' : card.extra,
         manual: card.manual, sourceListing: next, saveKey: revision, replaceID: card.replaceID, identifier: cardName(card, ''),
+        cardReference: card.cardReference || '', cardCondition: card.cardCondition || '',
         expectedRevision: card.savedRevision, photoSlot: card.replaceID ? card.photoSlot || 'front' : card.extra ? 'both' : 'front',
         photoPart: card.photoPart, retainPending: true,
       };
@@ -499,8 +501,19 @@ export function Appraisal({ user, token, next, settings }) {
     setReviewError('');
   }
 
+  function updateCandidate(values) {
+    const batch = draft.current.pending;
+    update({ pending: { ...batch, candidates: batch.candidates.map((candidate, position) => position === index ? { ...candidate, ...values } : candidate) } });
+    setReviewError('');
+  }
+
   function confirmCandidate(choice) {
     const batch = draft.current.pending;
+    const selected = batch.candidates[index];
+    if (choice.kind === 'add' && selected.cardReference?.trim() && (!validCardReference(selected.cardReference) || !selected.cardCondition)) {
+      setReviewError('相場を調べるには、シリーズ:カード番号:版とカードの状態を入力してください。');
+      return;
+    }
     let candidates = batch.candidates.map((candidate, position) => position === index ? { ...candidate, choice } : candidate);
     const nextIndex = candidates.findIndex((candidate, position) => position > index && !candidate.choice);
     const earlierIndex = candidates.findIndex(candidate => !candidate.choice);
@@ -694,6 +707,18 @@ export function Appraisal({ user, token, next, settings }) {
       <h3>{cardName(selectedCard, 'カード ' + (index + 1))}</h3>
       {selectedCard.kind !== 'card' && <Note>{selectedCard.kind === 'other' ? 'トレカ対象外の可能性があります。' : '写真だけでは種類を確認できません。'}</Note>}
       <p>{selectedCard.features} {selectedCard.condition}</p>
+      {!selectedCard.sample && !selectedCard.manual && selectedCard.kind === 'card' && <details className="replace-card-select">
+        <summary>成約履歴で相場を調べる</summary>
+        <div className="stack">
+          <CardReferenceField value={selectedCard.cardReference || ''} onChange={event => updateCandidate({ cardReference: event.target.value })} />
+          <label className="field"><span>カードの状態</span>
+            <select value={selectedCard.cardCondition || ''} onChange={event => updateCandidate({ cardCondition: event.target.value })}>
+              <option value="">選択してください</option>
+              {settings.conditions.map(condition => <option key={condition}>{condition}</option>)}
+            </select>
+          </label>
+        </div>
+      </details>}
       <Note error>{reviewError}</Note>
       <div className="actions">
         <Button variant="secondary" onClick={() => index > 0 ? selectCandidate(index - 1) : setStep('confirm')}>前へ戻る</Button>

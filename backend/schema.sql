@@ -33,6 +33,19 @@ CREATE TABLE IF NOT EXISTS listings (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '' CHECK (category IN ('', 'cards', 'accessories', 'other'));
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS card_reference text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS listing_card_reference ON listings(card_reference, condition) WHERE category='cards' AND card_reference<>'';
+CREATE TABLE IF NOT EXISTS demo_market_sales (
+  id text PRIMARY KEY,
+  catalog_code text NOT NULL,
+  price integer NOT NULL CHECK (price BETWEEN 1 AND 1000000),
+  age_days integer NOT NULL CHECK (age_days BETWEEN 0 AND 365)
+);
+INSERT INTO demo_market_sales(id,catalog_code,price,age_days) VALUES
+ ('aurora-1','aurora',6700,3),('aurora-2','aurora',7400,9),('aurora-3','aurora',7000,15),('aurora-4','aurora',6200,35),('aurora-5','aurora',8300,57),
+ ('tidal-1','tidal',6600,5),('tidal-2','tidal',7100,12),('tidal-3','tidal',6800,28),
+ ('atlas-1','atlas',2500,1),('atlas-2','atlas',2700,18),('atlas-3','atlas',3100,29)
+ ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS listing_extra_images (
   listing_id text NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
   position smallint NOT NULL CHECK (position BETWEEN 2 AND 3),

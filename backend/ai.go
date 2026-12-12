@@ -166,13 +166,14 @@ func (a *app) description(w http.ResponseWriter, r *http.Request, _ account) err
 }
 
 type observation struct {
-	Identifier string `json:"identifier,omitempty"`
-	Features   string `json:"features"`
-	Condition  string `json:"condition"`
-	NextPhoto  string `json:"nextPhoto"`
-	Readable   *bool  `json:"readable"`
-	Mode       string `json:"mode,omitempty"`
-	Route      string `json:"route,omitempty"`
+	Identifier string       `json:"identifier,omitempty"`
+	Features   string       `json:"features"`
+	Condition  string       `json:"condition"`
+	NextPhoto  string       `json:"nextPhoto"`
+	Readable   *bool        `json:"readable"`
+	Mode       string       `json:"mode,omitempty"`
+	Route      string       `json:"route,omitempty"`
+	Market     *marketQuote `json:"market,omitempty"`
 }
 
 func observe(ctx context.Context, ai *geminiClient, images []photo, sample, closeup bool) observation {

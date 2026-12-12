@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { CardReferenceField } from './market-price';
 import {
   api, apiPending, origin, useLoad, useAction, LinkButton, Button, Note, Pending, PageTitle, Field, Art, yen, jump,
   listingPath, listingImage, dmPath, checkoutPath, tradePaths, balanceEntryPath, photoData, moneyRows, purchaseAmounts, tstamp,
@@ -249,6 +250,7 @@ const listingImageLimit = 3;
 
 export function Sell({ user, token, settings }) {
   const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('');
   const [images, setImages] = useState([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const camera = useRef(null);
@@ -312,10 +314,11 @@ export function Sell({ user, token, settings }) {
       <section className="panel stack">
         <h2>商品情報</h2>
         <Field label="商品名"><input name="title" required maxLength={80} /></Field>
-        <Field label="カテゴリ（任意）"><select name="category">
+        <Field label="カテゴリ（任意）"><select name="category" value={category} onChange={event => setCategory(event.target.value)}>
           <option value="">指定なし</option>
           {Object.entries(categories).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></Field>
+        {category === 'cards' && !user?.demo && <CardReferenceField />}
         <Field label="状態"><select name="condition">{settings.conditions.map(value => <option key={value}>{value}</option>)}</select></Field>
         {settings.gemini && !user?.demo && <details className="draft-tool">
           <summary>Geminiで商品説明を作る</summary>
@@ -397,6 +400,7 @@ export function Listing({ id, user, token }) {
           <div><FavoriteButton item={item} favorites={favorites} /></div>
           <Note error>{favorites.error}</Note>
           <dl className="item-facts">
+            {item.card_reference && <div><dt>カード識別コード</dt><dd>{item.card_reference}</dd></div>}
             <div><dt>商品の状態</dt><dd><span className="pill gray">{item.condition}</span></dd></div>
             <div><dt>出品者</dt><dd><span className="avatar" aria-hidden="true">{Array.from(item.seller)[0]}</span>{item.seller}</dd></div>
           </dl>
