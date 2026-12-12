@@ -47,7 +47,7 @@
   font-weight: 750;
 }
 
-.purchase-source-persistent:not(.in-camera) {
+.purchase-source-persistent {
   position: sticky;
   top: .38rem;
   z-index: 2;

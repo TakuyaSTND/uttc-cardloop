@@ -20,18 +20,6 @@
   text-align: center;
 }
 
-.purchase-source.in-camera {
-  margin: 0 .8rem;
-  color: #fff;
-  background: #211e27;
-  border-color: #494551;
-}
-
-.purchase-source.in-camera a {
-  color: #201b25;
-  background: #fff;
-}
-
 .appraisal-facts,
 .appraisal-facts dd {
   margin: 0;

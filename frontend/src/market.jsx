@@ -7,6 +7,15 @@ import { AuthenticityCheckout } from './authenticity';
 
 const categories = { cards: 'トレカ', accessories: '装飾品', other: 'その他' };
 const sampleCatalog = [
+  { id: 'sample-emberfox', title: '夕映えの金狐', condition: '未使用に近い', price: 4600, art: 'emberfox', category: 'cards', description: '夕日の草原に立つ金色のキツネを描いた架空トレカです。' },
+  { id: 'sample-ribboncuff', title: 'リボンのイヤーカフ', condition: '目立った傷なし', price: 2100, art: 'ribboncuff', category: 'accessories', description: 'リボンのようにひねった、銀色の細身イヤーカフです。' },
+  { id: 'sample-moonarchive', title: '月影の書庫', condition: '目立った傷なし', price: 7200, art: 'moonarchive', category: 'cards', description: '三日月の下に浮かぶ書庫の塔を描いた架空トレカです。' },
+  { id: 'sample-amberpendant', title: '琥珀色のオーバルペンダント', condition: '未使用に近い', price: 4900, art: 'amberpendant', category: 'accessories', description: '透ける琥珀色のオーバル型ガラスに、細いチェーンを合わせたペンダントです。' },
+  { id: 'sample-frostowl', title: '霜空のフクロウ', condition: 'やや傷あり', price: 3600, art: 'frostowl', category: 'cards', description: '霜の降りた夜空を飛ぶ白いフクロウを描いた架空トレカです。' },
+  { id: 'sample-hammeredbangle', title: '槌目の真鍮バングル', condition: 'やや傷あり', price: 3700, art: 'hammeredbangle', category: 'accessories', description: '打ち跡の凹凸が光を拾う、真鍮色の丸いバングルです。' },
+  { id: 'sample-volcanogolem', title: '火口の巨人', condition: '未使用に近い', price: 8900, art: 'volcanogolem', category: 'cards', description: '溶岩の火口から現れる巨人を、朱と黒で描いた架空トレカです。' },
+  { id: 'sample-moonbrooch', title: '青い三日月のブローチ', condition: '目立った傷なし', price: 2900, art: 'moonbrooch', category: 'accessories', description: '青いエナメル風の三日月に、細い金色の縁を付けたブローチです。' },
+  { id: 'sample-glasskoi', title: '硝子の錦鯉', condition: '目立った傷なし', price: 3100, art: 'glasskoi', category: 'cards', description: '透き通った錦鯉が青緑の水流を進む、架空トレカです。' },
   { id: 'sample-twist', title: 'ツイストリング', condition: '目立った傷なし', price: 3200, art: 'twist', category: 'accessories', description: '銀色のロープ模様が一周する細身のリングです。' },
   { id: 'sample-reef', title: '月灯りのクラゲ', condition: '未使用に近い', price: 3400, art: 'reef', category: 'cards', description: '月明かりに浮かぶクラゲを描いた、青緑の架空トレカです。' },
   { id: 'sample-phoenix', title: '暁の不死鳥', condition: '目立った傷なし', price: 5400, art: 'phoenix', category: 'cards', description: '赤い峡谷から飛び立つ不死鳥を描いた架空トレカです。' },
@@ -329,8 +338,9 @@ function ListingGallery({ item }) {
   const [selection, setSelection] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   const dialog = useRef(null);
-  const images = item.demo_images || (item.has_image ? [
-    listingImage(item),
+  const primaryImage = listingImage(item);
+  const images = item.demo_images || (primaryImage ? [
+    primaryImage,
     ...Array.from({ length: Math.max(0, (item.image_count || 1) - 1) }, (_, index) =>
       origin + '/api' + listingPath(item.id) + '/images/' + (index + 2)),
   ] : []);

@@ -33,16 +33,16 @@ export function AppraisalIntake({ demo, gemini }) {
   </section>;
 }
 
-export function PurchaseSource({ next, compact = false, balance }) {
+export function PurchaseSource({ next, balance }) {
   if (!next) return null;
-  return <PurchaseSourceDetails id={next} compact={compact} balance={balance} />;
+  return <PurchaseSourceDetails id={next} balance={balance} />;
 }
 
-function PurchaseSourceDetails({ id, compact, balance }) {
+function PurchaseSourceDetails({ id, balance }) {
   const load = useLoad(() => api(listingPath(id)), [id]);
   const item = load.value;
   const shortfall = item && Number.isFinite(balance) ? purchaseAmounts(item.price, balance).payment : null;
-  return <aside className={'purchase-source purchase-source-persistent' + (compact ? ' in-camera' : '')} aria-label="査定のきっかけになった商品">
+  return <aside className="purchase-source purchase-source-persistent" aria-label="査定のきっかけになった商品">
     <div>
       <small>購入元の商品</small>
       <p>{item?.title || (load.pending ? '商品を確認中…' : '元の商品')}</p>

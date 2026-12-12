@@ -101,8 +101,15 @@ export function Art({ art = 'plain', title, image, sold }) {
     {sold && <span className="pill sold">売り切れ</span>}
   </div>;
 }
+const catalogArtwork = import.meta.glob('../art/catalog/*.webp', {
+  eager: true,
+  query: '?url',
+  import: 'default',
+});
+
 export const listingImage = listing => listing.has_image
-  ? origin + '/api' + listingPath(listing.id) + '/image' : undefined;
+  ? origin + '/api' + listingPath(listing.id) + '/image'
+  : catalogArtwork['../art/catalog/' + listing.art + '.webp'];
 
 export async function photoData(file) {
   if (!file) return '';
